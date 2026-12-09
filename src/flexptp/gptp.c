@@ -110,6 +110,7 @@ void ptp_gptp_init(void) {
     S.gptp.minorVersion = PTP_GPTP_MINOR_VERSION;
     S.gptp.pathRetain = false;
     S.gptp.ceaseS = 0;
+    S.gptp.pdelay2011 = false;
 
     memset(&S.gptp.rsync, 0, sizeof(S.gptp.rsync));
     S.gptp.rsync.domain = PTP_GPTP_RSYNC_DOMAIN;

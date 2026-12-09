@@ -97,6 +97,12 @@ bool ptp_gptp_get_path_retain(void);
  */
 void ptp_gptp_set_cease(uint16_t seconds);
 
+/** Select Milan requester loss handling and its bounded-response policy. */
+void ptp_gptp_set_pdelay_2011(bool enabled);
+
+/** Return whether the Milan requester policy is selected. */
+bool ptp_gptp_get_pdelay_2011(void);
+
 /**
  * @return the multiple-responder cease (s), 0 for none
  */

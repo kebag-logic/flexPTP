@@ -563,6 +563,7 @@ typedef struct {
     bool delayValid;       ///< meanLinkDelay has been measured
 
     // ---- asCapable ----
+    uint16_t lostBeforeExchange; ///< loss count before this request completed
     uint16_t lostResponses;  ///< consecutive requests without a complete response
     bool multipleResponders; ///< the last request was answered by more than one port
     bool selfResponder;      ///< the last response came from our own clockIdentity
@@ -689,6 +690,7 @@ typedef struct {
     bool gmCapable;                     ///< this end station may become grandmaster
     uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)
     bool pathRetain;                    ///< a master's Announce without a path trace TLV leaves the path as it was
+    bool pdelay2011; ///< use the Milan requester policy based on 802.1AS-2011
     uint16_t ceaseS;                    ///< the multiple-responder cease (s), 0: none (gptp_settings.h)
 
     // ---- current intervals: the profile's, unless a message interval request moved them ----

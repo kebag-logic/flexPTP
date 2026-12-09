@@ -29,7 +29,13 @@
 
 #define NRR_MAX_DEVIATION (1e-3) ///< a ratio further than 1000 ppm from 1 is a step or an outlier, not a rate
 #define RATE_RING_LEN (PTP_GPTP_NRR_WINDOW + 1)
+#define PDELAY_RESPONSE_LIMIT_NS (15006181) ///< Milan response policy, including round trip and clock tolerance
 #define PDELAY_CEASE_RUN (3)          ///< successive requests answered by two clocks that cease the requests
+
+// The 2011 profile uses RESET from Figure 11-8, including both corrigenda.
+static bool pdelay_2011(void) {
+    return S.gptp.pdelay2011;
+}
 
 // ---- asCapable ----
 
@@ -57,10 +63,11 @@ void ptp_gptp_pdelay_judge(void) {
     bool ok = PD.delayValid &&
               PD.isMeasuringDelay &&
               (PD.nrrValid || !S.gptp.computeNrr) &&
-              !PD.multipleResponders &&
+              (pdelay_2011() || !PD.multipleResponders) &&
+              !PD.ceased &&
               !PD.selfResponder &&
               (PD.meanLinkDelay <= S.gptp.neighborPropDelayThresh_ns) &&
-              (PD.lostResponses <= S.gptp.allowedLostResponses);
+              ((uint32_t)PD.lostResponses <= (uint32_t)S.gptp.allowedLostResponses + pdelay_2011());
 
     pdelay_set_as_capable(ok);
 }
@@ -166,7 +173,12 @@ static void pdelay_update_delay(void) {
 }
 
 static void pdelay_try_complete(void) {
-    if (!PD.inFlight || !PD.haveT1 || !PD.haveResp || !PD.haveRespFollowUp) {
+    if (!PD.inFlight || !PD.haveT1 || !PD.haveResp || !PD.haveRespFollowUp || PD.responses > 1) {
+        return;
+    }
+
+    // A late response remains an incomplete exchange until its request interval closes.
+    if (pdelay_2011() && nsI(&PD.t4) - nsI(&PD.t1) > PDELAY_RESPONSE_LIMIT_NS) {
         return;
     }
 
@@ -256,6 +268,7 @@ static void pdelay_send_req(void) {
     PD.haveResp = false;
     PD.haveRespFollowUp = false;
     PD.responses = 0;
+    PD.lostBeforeExchange = PD.lostResponses;
     PD.firstClock = 0;
     PD.otherClock = false;
 
@@ -301,6 +314,10 @@ static bool pdelay_cease_close(void) {
     PD.ceased = true;
     PD.ceaseTmr = 0;
     PD.ceaseTotal++;
+    PD.nrrValid = false;
+    PD.ratePtsN = 0;
+    PD.ratePtsHead = 0;
+    ptp_gptp_pdelay_judge();
 
     CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
     CLILOG(S.logging.info, "Pdelay_Req ceased for %u s: %u in a row answered by more than one clock\n",
@@ -348,7 +365,9 @@ void ptp_gptp_pdelay_tick(void) {
     // the request before was not answered in time
     if (PD.inFlight) {
         PD.inFlight = false;
-        PD.lostResponses++;
+        if (PD.lostResponses < UINT16_MAX) {
+            PD.lostResponses++;
+        }
         PD.lostTotal++;
 
         CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
@@ -359,7 +378,7 @@ void ptp_gptp_pdelay_tick(void) {
         PTP_IUEV(PTP_UEV_NETWORK_ERROR);
 
         // the neighbour is gone: measure from scratch when it is back
-        if (PD.lostResponses > S.gptp.allowedLostResponses) {
+        if ((uint32_t)PD.lostResponses > (uint32_t)S.gptp.allowedLostResponses + pdelay_2011()) {
             PD.isMeasuringDelay = false;
 
             PD.ratePtsN = 0;
@@ -418,7 +437,10 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
                 CLILOG(S.logging.info, "Pdelay_Req #%u: answered by more than one port\n", (unsigned)PD.seq);
             }
 
-            PD.inFlight = false;
+            PD.inFlight = pdelay_2011();
+            if (pdelay_2011()) {
+                PD.lostResponses = PD.lostBeforeExchange;
+            }
             PD.multipleResponders = true;
 
             ptp_gptp_pdelay_judge();
