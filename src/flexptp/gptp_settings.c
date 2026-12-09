@@ -51,6 +51,20 @@ bool ptp_gptp_get_gm_capable(void) {
     return S.gptp.gmCapable;
 }
 
+bool ptp_gptp_set_minor_version(uint8_t minor) {
+    if (minor > 1) {
+        return false;
+    }
+
+    S.gptp.minorVersion = minor;
+    apply();
+    return true;
+}
+
+uint8_t ptp_gptp_get_minor_version(void) {
+    return S.gptp.minorVersion;
+}
+
 // ---- reverse sync ----
 
 void ptp_rsync_enable(bool en) {

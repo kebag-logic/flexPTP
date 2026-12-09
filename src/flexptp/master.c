@@ -42,10 +42,10 @@ static uint32_t announceBaseSize; ///< Announce with the profile's static TLVs, 
 #define PATH_TRACE_TLV_LEN (4 + 8) ///< a path trace TLV holding our clockIdentity alone
 
 /**
- * minorVersionPTP of the messages we send: 1 in 802.1AS-2020, 0 otherwise.
+ * minorVersionPTP of the messages we send: the 802.1AS setting (gptp_settings.h), 0 otherwise.
  */
 static uint8_t minor_version() {
-    return ptp_gptp_profile_is_gptp() ? PTP_GPTP_MINOR_VERSION : 0;
+    return ptp_gptp_profile_is_gptp() ? S.gptp.minorVersion : 0;
 }
 
 static void ptp_init_announce_header() {

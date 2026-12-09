@@ -78,7 +78,7 @@ void ptp_send_pdelay_resp_follow_up(const RawPtpMessage *pMsg) {
     header.messageType = PTP_MT_PDelay_Resp_Follow_Up; // change message type
     ptp_clear_flags(&header.flags);                    // clear flags
     header.messageLength = PTP_PCKT_SIZE_PDELAY_RESP_FOLLOW_UP;
-    header.minorVersionPTP = S.gptp.enabled ? PTP_GPTP_MINOR_VERSION : 0;
+    header.minorVersionPTP = S.gptp.enabled ? S.gptp.minorVersion : 0;
 
     // write fields
     ptp_construct_binary_header(pdelRespFUpMsg.data, &header); // HEADER
@@ -108,10 +108,10 @@ void ptp_send_pdelay_resp(const RawPtpMessage *pMsg) {
     ptp_extract_header(&header, pMsg->data);
     header.minorVersionPTP = 0; // minorVersionPTP should be fixed to 0
 
-    // 802.1AS: minorVersionPTP 1, and the correctionField carries only the
+    // 802.1AS: minorVersionPTP as set, and the correctionField carries only the
     // fractional nanoseconds of t2 (none here)
     if (S.gptp.enabled) {
-        header.minorVersionPTP = PTP_GPTP_MINOR_VERSION;
+        header.minorVersionPTP = S.gptp.minorVersion;
         header.correction_ns = 0;
         header.correction_subns = 0;
     }

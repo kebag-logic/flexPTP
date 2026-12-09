@@ -53,7 +53,11 @@ extern "C" {
 #define PTP_GPTP_RSYNC_RATE_PCT (90) ///< default reverseSyncRate: 90 % of the incoming Sync interval
 #endif
 
-#define PTP_GPTP_MINOR_VERSION (1) ///< minorVersionPTP of IEEE 802.1AS-2020
+#define PTP_GPTP_MINOR_VERSION (1) ///< default minorVersionPTP sent: IEEE 802.1AS-2020 10.6.2.2.3
+
+/// offsetScaledLogVariance of a LocalClock whose value is not known: 17258 (IEEE 802.1AS-2011/Cor1-2013 8.6.2.4 b),
+/// IEEE 802.1AS-2020 8.6.2.4 b)), where the IEEE 1588 default 0xFFFF means "not computed"
+#define PTP_GPTP_OFFSET_SCALED_LOG_VARIANCE (0x436A)
 
 // ---- message interval request values (IEEE 802.1AS-2020 10.6.4.3) ----
 

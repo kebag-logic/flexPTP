@@ -838,6 +838,69 @@ def g3_mean_intervals(ctx: Context) -> list:
     return out
 
 
+def _header_octets(caps: list) -> dict:
+    """The second header octet (minorVersionPTP, versionPTP) of each message type among the captures."""
+    seen = {}
+
+    for c in caps:
+        h = c.msg.hdr
+        seen.setdefault(gptp.MSG_NAMES.get(h.msg_type, hex(h.msg_type)), set()).add((h.minor_version << 4) | h.version)
+
+    return seen
+
+
+def _dut_messages(ctx: Context, dut: Dut, dut_id: bytes, seconds: float) -> list:
+    """Every message the DUT sends in `seconds` as grandmaster, with a Pdelay initiator so that its Pdelay_Resp and
+    Pdelay_Resp_Follow_Up are among them."""
+    init = PdelayInitiator(ctx.ep)
+    t0 = now_ns()
+    end = time.monotonic() + seconds
+
+    while time.monotonic() < end:
+        init.measure()
+        time.sleep(0.5)
+
+    return ctx.dut_frames(dut_id, since=t0)
+
+
+def g3_header_quality(ctx: Context) -> list:
+    """G3.8 as grandmaster, the clock quality of the Announce and the header's minorVersionPTP.
+    a: clockAccuracy 0xFE and offsetScaledLogVariance 0x436A, a clock whose values are not known (IEEE 802.1AS-2011
+       8.6.2.3 b) and 8.6.2.4 b) as IEEE 802.1AS-2011/Cor1-2013 changed it; IEEE 802.1AS-2020 8.6.2.3, 8.6.2.4).
+    b: by default every message carries minorVersionPTP 1 (IEEE 802.1AS-2020 10.6.2.2.4, 11.4.2.3).
+    c: with "ptp gptp minorversion 0" every message's second octet is 0x02: the upper nibble is reserved in IEEE
+       802.1AS-2011 (Table 10-4, Table 11-4) and sent as 0 (10.5.1, 11.4.1), the edition Milan v1.2 4.2.6 builds on."""
+    out = []
+    ctx.responder()
+
+    for name, config, want in (("G3.8b", [], 0x12), ("G3.8c", ["ptp gptp minorversion 0"], 0x02)):
+        dut = ctx.dut(config)
+
+        if wait_master(dut) is None:
+            return out + [(name, False, "never MASTER alone: %r" % dut.status())]
+
+        dut_id = dut.identity()
+        caps = _dut_messages(ctx, dut, dut_id, 4.0)
+
+        if name == "G3.8b":
+            anns = [c.msg for c in caps if c.msg.hdr.msg_type == gptp.ANNOUNCE]
+            bad = sorted({"clockAccuracy 0x%02x" % a.clock_accuracy for a in anns if a.clock_accuracy != 0xFE} |
+                         {"offsetScaledLogVariance 0x%04x" % a.variance for a in anns if a.variance != 0x436A})
+            out.append(("G3.8a", bool(anns) and not bad, "%d Announce: %s" % (
+                len(anns), "clockAccuracy 0xfe, offsetScaledLogVariance 0x436a" if not bad else ", ".join(bad))))
+
+        seen = _header_octets(caps)
+        kinds = {"Announce", "Sync", "Follow_Up", "Pdelay_Req", "Pdelay_Resp", "Pdelay_Resp_Follow_Up"}
+        bad = sorted("%s %s" % (k, "/".join("0x%02x" % v for v in sorted(vs))) for k, vs in seen.items() if vs != {want})
+        missing = sorted(kinds - set(seen))
+        out.append((name, not bad and not missing, "second octet 0x%02x expected; %s%s" % (
+            want, "every message as expected (%s)" % ", ".join(sorted(seen)) if not bad else "found " + ", ".join(bad),
+            "; none sent: " + ", ".join(missing) if missing else "")))
+        dut.stop()
+
+    return out
+
+
 def _rates(ctx: Context, dut_id: bytes, seconds: float) -> dict:
     t0 = now_ns()
     time.sleep(seconds)
@@ -1082,6 +1145,7 @@ CHECKS = [
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),
     ("g3-mean-intervals", g3_mean_intervals),
+    ("g3-header-quality", g3_header_quality),
     ("g3-path-trace", g3_path_trace),
     ("g4-signaling", g4_signaling),
     ("g5-rsync-messages", g5_rsync_messages),

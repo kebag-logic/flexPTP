@@ -651,6 +651,7 @@ typedef struct {
     int64_t neighborPropDelayThresh_ns; ///< asCapable needs a link delay at most this
     uint16_t allowedLostResponses;      ///< consecutive unanswered Pdelay_Req tolerated
     bool gmCapable;                     ///< this end station may become grandmaster
+    uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)
 
     // ---- current intervals: the profile's, unless a message interval request moved them ----
     int8_t logPdelay;     ///< currentLogPdelayReqInterval
