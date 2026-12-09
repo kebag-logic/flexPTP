@@ -615,6 +615,8 @@ typedef struct {
     uint32_t announceTmr;          ///< ticks since its last Announce
     uint32_t syncTmr;              ///< ticks since its last sync information (a Sync and its Follow_Up)
     uint16_t syncSeq;              ///< the sequenceId of the last Sync, while its Follow_Up is awaited
+    int8_t syncLog;                ///< its logMessageInterval
+    uint32_t syncTick;             ///< the tick it was received at
     bool syncPending;              ///< a Sync awaits its Follow_Up
     uint32_t listenTmr;            ///< ticks spent in LISTENING
     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none

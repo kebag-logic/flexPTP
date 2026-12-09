@@ -385,10 +385,13 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         return;
     }
 
-    // sync information is a Sync and the Follow_Up of its sequenceId, before the next Sync (IEEE 802.1AS-2011
-    // 11.2.13): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another one's does not
+    // sync information is a Sync and the Follow_Up of its sequenceId, before the next Sync and within the Sync's
+    // interval, its followUpReceiptTimeoutTime (IEEE 802.1AS-2011 with Cor1, 11.2.13 Figure 11-6; here to the
+    // heartbeat): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another one's does not
     if (pHeader->messageType == PTP_MT_Sync) {
         B.syncSeq = pHeader->sequenceID;
+        B.syncLog = pHeader->logMessagePeriod;
+        B.syncTick = S.ticks;
         B.syncPending = true;
 
         // the master's Sync interval paces the reverse sync
@@ -397,7 +400,8 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
             ptp_gptp_rsync_update();
         }
     } else {
-        if (B.syncPending && (pHeader->sequenceID == B.syncSeq)) {
+        if (B.syncPending && (pHeader->sequenceID == B.syncSeq) &&
+            ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog))) {
             B.syncTmr = 0;
         }
         B.syncPending = false;

@@ -833,6 +833,69 @@ def g3_sync_info(ctx: Context) -> list:
     return out
 
 
+def g3_follow_up_timing(ctx: Context) -> list:
+    """G3.13 a Follow_Up is sync information only within its Sync's interval and before the next Sync (IEEE
+    802.1AS-2011 with Cor1, 11.2.13 Figure 11-6: followUpReceiptTimeoutTime, rcvdSyncPtr the latest Sync); the
+    master information ages on syncReceiptTimeout without it (10.2.7.2.1 d), 10.3.11 Figure 10-13), as when the
+    Sync stops (G3.2b):
+    a: each Follow_Up 150 ms after its Sync, after the next one;
+    b: Sync every 250 ms at logMessageInterval -3 (125 ms), each Follow_Up 200 ms after it: past its interval,
+       with no newer Sync before it;
+    c: Sync every 62.5 ms at logMessageInterval -3, each Follow_Up 80 ms after it: after the next Sync, within its
+       own interval at any heartbeat phase;
+    d, e, f: the same Sync rates with each Follow_Up before the next Sync (60, 60, 30 ms): used, still SLAVE;
+    g: the Follow_Up of every other Sync only: the newer Sync replaces the one whose Follow_Up was lost, its own
+       pair is used (every 250 ms, within syncReceiptTimeout's 375 ms), still SLAVE."""
+    ctx.responder()
+    gm = ctx.gm()
+    dut = ctx.dut()
+    out = []
+
+    cases = (
+        ("G3.13a", "Sync every 125 ms, each Follow_Up 150 ms after it", 0.150, None, True),
+        ("G3.13b", "Sync every 250 ms at logMessageInterval -3, each Follow_Up 200 ms after it", 0.200, 0.250, True),
+        ("G3.13c", "Sync every 62.5 ms at logMessageInterval -3, each Follow_Up 80 ms after it", 0.080, 0.0625, True),
+        ("G3.13d", "Sync every 125 ms, each Follow_Up 60 ms after it", 0.060, None, False),
+        ("G3.13e", "Sync every 250 ms at logMessageInterval -3, each Follow_Up 60 ms after it", 0.060, 0.250, False),
+        ("G3.13f", "Sync every 62.5 ms at logMessageInterval -3, each Follow_Up 30 ms after it", 0.030, 0.0625, False),
+        ("G3.13g", "Sync every 125 ms, the Follow_Up of every other Sync only", 0.0, None, False),
+    )
+
+    for name, what, delay_s, interval_s, ages in cases:
+        gm.fu_mode = "paired"
+        gm.fu_delay_s = 0.0
+        gm.sync_interval_s = None
+
+        if wait_slave_to(dut, gm.identity) is None:
+            out.append((name, False, "never SLAVE to the tester: %r" % dut.status()))
+            continue
+
+        time.sleep(2.0)
+        before = dut.status().syncTimeouts
+        t0 = time.monotonic()
+        gm.fu_mode = "alternate" if name == "G3.13g" else "paired"
+        gm.fu_delay_s = delay_s
+        gm.sync_interval_s = interval_s
+
+        if ages:
+            st = dut.wait_status(lambda s: s.syncTimeouts > before or s.portState != SLAVE, SYNC_TIMEOUT_S[1] + 1,
+                                 poll=0.01)
+            took = time.monotonic() - t0
+            ok = st is not None and SYNC_TIMEOUT_S[0] <= took <= SYNC_TIMEOUT_S[1]
+            out.append((name, ok, "%s: %s after %.3f s (expected %.2f..%.2f), %r" % (
+                what, "reselected" if st is not None else "still SLAVE", took, SYNC_TIMEOUT_S[0],
+                SYNC_TIMEOUT_S[1], st if st is not None else dut.status())))
+        else:
+            moved = dut.wait_status(lambda s: s.syncTimeouts > before or s.portState != SLAVE, 3.0, poll=0.01)
+            out.append((name, moved is None, "%s: %s" % (
+                what, "SLAVE throughout 3 s" if moved is None else "reselected: %r" % moved)))
+
+    gm.fu_mode = "paired"
+    gm.fu_delay_s = 0.0
+    gm.sync_interval_s = None
+    return out
+
+
 def g3_foreign_sync(ctx: Context) -> list:
     """G3.3 Sync/Follow_Up from another port identity do not move the clock."""
     ctx.responder()
@@ -1485,6 +1548,7 @@ CHECKS = [
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),
     ("g3-sync-info", g3_sync_info),
+    ("g3-follow-up-timing", g3_follow_up_timing),
     ("g3-slave-silent", g3_slave_silent),
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),

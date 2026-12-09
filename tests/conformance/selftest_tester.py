@@ -117,6 +117,77 @@ def main() -> int:
 
         rx.stop()
 
+        # ---- the grandmaster's Follow_Up modes, each on a domain of its own (2, 3, ...) ----
+        def follow_ups(mode: str, delay_s: float, interval_s=None) -> list:
+            """(Sync sequenceId, its Follow_Up's sequenceId, the Follow_Up's delay in s, Syncs before it) for each
+            Follow_Up of one second, each paired by sending order with the Sync it follows; a domain of its own,
+            so no frame of an earlier grandmaster still on its way is counted"""
+            domain = follow_ups.domain
+            follow_ups.domain += 1
+            since = time.clock_gettime_ns(time.CLOCK_REALTIME)
+            g = GrandMaster(a, domain=domain, log_sync=-3, fu_mode=mode, fu_delay_s=delay_s,
+                            sync_interval_s=interval_s)
+            g.send_announce = False
+            time.sleep(1.0)
+            g.stop()
+
+            syncs = b.frames(types=gptp.SYNC, domain=domain, since=since)
+            fus = b.frames(types=gptp.FOLLOW_UP, domain=domain, since=since)
+            follow_ups.syncs = syncs
+            rows = []
+
+            for i, f in enumerate(fus):
+                if i >= len(syncs):
+                    break
+
+                s = syncs[i]
+                passed = len([x for x in syncs if s.ts < x.ts < f.ts])
+                rows.append((s.msg.hdr.seq, f.msg.hdr.seq, (f.ts - s.ts) / 1e9, passed))
+
+            return [len(syncs), rows]
+
+        def delays(rows: list) -> list:
+            return [(ss, round(d, 3), p) for ss, _fs, d, p in rows[:3]]
+
+        follow_ups.domain = 2
+        n, rows = follow_ups("none", 0.0)
+        check("Sync without Follow_Up", n >= 6 and not rows, "%d Sync, %d Follow_Up" % (n, len(rows)))
+
+        n, rows = follow_ups("wrong_seq", 0.0)
+        check("Follow_Up with the Sync's sequenceId plus 1000", len(rows) >= 6 and
+              all(fs == (ss + 1000) & 0xFFFF for ss, fs, _d, _p in rows), "%d Sync, %r" % (n, rows[:3]))
+
+        n, _rows = follow_ups("alternate", 0.0)
+        fus = b.frames(types=gptp.FOLLOW_UP, domain=follow_ups.domain - 1)
+        seqs = [s.msg.hdr.seq for s in follow_ups.syncs]
+        check("Follow_Up of every other Sync only", n >= 6 and fus and all(f.msg.hdr.seq % 2 == 1 for f in fus) and
+              len(fus) in (len([q for q in seqs if q % 2 == 1]), len([q for q in seqs if q % 2 == 1]) - 1),
+              "%d Sync, Follow_Up sequenceIds %r" % (n, [f.msg.hdr.seq for f in fus][:5]))
+
+        n, rows = follow_ups("paired", 0.150)
+        check("Follow_Up 150 ms late, after the next Sync", len(rows) >= 5 and
+              all(fs == ss and 0.140 <= d <= 0.190 and p == 1 for ss, fs, d, p in rows),
+              "%d Sync, %r" % (n, delays(rows)))
+
+        n, rows = follow_ups("paired", 0.060)
+        check("Follow_Up 60 ms late, before the next Sync", len(rows) >= 6 and
+              all(fs == ss and 0.050 <= d <= 0.100 and p == 0 for ss, fs, d, p in rows),
+              "%d Sync, %r" % (n, delays(rows)))
+
+        n, rows = follow_ups("paired", 0.200, 0.250)
+        syncs = follow_ups.syncs
+        ivs = [(y.ts - x.ts) / 1e9 for x, y in zip(syncs, syncs[1:])]
+        check("Sync every 250 ms at logMessageInterval -3, Follow_Up 200 ms late, before the next Sync",
+              len(rows) >= 3 and ivs and abs(median(ivs) - 0.250) < 0.01 and
+              all(x.msg.hdr.log_interval == -3 for x in syncs) and
+              all(fs == ss and 0.190 <= d <= 0.240 and p == 0 for ss, fs, d, p in rows),
+              "%d Sync, median interval %.4f s, %r" % (n, median(ivs) if ivs else float("nan"), delays(rows)))
+
+        n, rows = follow_ups("paired", 0.080, 0.0625)
+        check("Sync every 62.5 ms at logMessageInterval -3, Follow_Up 80 ms late, after the next Sync",
+              len(rows) >= 10 and all(fs == ss and 0.070 <= d <= 0.100 and p == 1 for ss, fs, d, p in rows),
+              "%d Sync, %r" % (n, delays(rows)))
+
         # ---- signaling ----
         since = time.clock_gettime_ns(time.CLOCK_REALTIME)
         send_signaling(a, gptp.MsgIntervalReqTlv(1, -2, gptp.INTERVAL_STOP), seq=9)
