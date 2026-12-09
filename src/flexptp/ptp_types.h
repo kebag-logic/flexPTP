@@ -567,11 +567,19 @@ typedef struct {
     bool multipleResponders; ///< the last request was answered by more than one port
     bool selfResponder;      ///< the last response came from our own clockIdentity
     bool isMeasuringDelay;   ///< 802.1AS isMeasuringDelay
+
+    // ---- the multiple-responder cease (Milan v1.2 4.2.6.2.5) ----
+    uint64_t firstClock;     ///< clockIdentity of the first Pdelay_Resp to the request in flight (wire order)
+    bool otherClock;         ///< another clockIdentity answered that request too
+    uint8_t otherRun;        ///< successive requests answered by more than one clockIdentity
+    bool ceased;             ///< no Pdelay_Req is sent until the cease ends
+    uint32_t ceaseTmr;       ///< ticks since the cease began
     bool asCapable;          ///< 802.1AS asCapable
 
     // ---- counters ----
     uint32_t lostTotal;     ///< requests without a complete response
     uint32_t multipleTotal; ///< requests answered by more than one port
+    uint32_t ceaseTotal;    ///< multiple-responder ceases
 } PtpGptpPdelayState;
 
 /**
@@ -656,6 +664,7 @@ typedef struct {
     bool gmCapable;                     ///< this end station may become grandmaster
     uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)
     bool pathRetain;                    ///< a master's Announce without a path trace TLV leaves the path as it was
+    uint16_t ceaseS;                    ///< the multiple-responder cease (s), 0: none (gptp_settings.h)
 
     // ---- current intervals: the profile's, unless a message interval request moved them ----
     int8_t logPdelay;     ///< currentLogPdelayReqInterval

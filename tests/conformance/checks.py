@@ -500,6 +500,73 @@ def g2_ascapable(ctx: Context) -> list:
     return out
 
 
+CEASE_RUN = 3                    # Milan v1.2 4.2.6.2.5: answers from two clocks to three successive requests
+
+
+def _reqs(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
+    """The DUT's Pdelay_Req captured between two now_ns() instants."""
+    return [c for c in ctx.dut_frames(dut_id, types=gptp.PDELAY_REQ, since=t0) if c.ts <= t1]
+
+
+def g2_cease(ctx: Context) -> list:
+    """G2.6 answers from two clock identities to each of three successive Pdelay_Req (Milan v1.2 4.2.6.2.5):
+    a: by default the DUT keeps requesting (IEEE 802.1AS-2020 has no such cease);
+    b: with "ptp gptp cease 300" it stops after the third and sends none for 10 s; a link toggle ends the cease,
+       a request comes within 3 s of the link's return and the port is asCapable again;
+    c: with "ptp gptp cease 8" the cease ends by itself after its 8 s."""
+    resp = ctx.responder()
+    out = []
+
+    for name, config in (("G2.6a", []), ("G2.6b", ["ptp gptp cease 300"]), ("G2.6c", ["ptp gptp cease 8"])):
+        resp.twin = None
+        dut = ctx.dut(config)
+
+        if dut.wait_status(lambda st: st.asCapable, 10.0) is None:
+            out.append((name, False, "never asCapable: %r" % dut.status()))
+            dut.stop()
+            continue
+
+        dut_id = dut.identity()
+        resp.twin = bytes.fromhex("020000fffe0000ee")
+        t0 = now_ns()
+        time.sleep(CEASE_RUN + 2.5)                  # the three answered twice, and the window of the third
+        t_quiet = now_ns()
+        time.sleep(10.0)
+        t_end = now_ns()
+        resp.twin = None
+        quiet = _reqs(ctx, dut_id, t_quiet, t_end)
+        early = _reqs(ctx, dut_id, t0, t_quiet)
+
+        if name == "G2.6a":
+            ok = len(quiet) >= 9
+            detail = "%d Pdelay_Req in the 10 s after three answered twice" % len(quiet)
+
+        elif name == "G2.6b":
+            ok = len(early) >= CEASE_RUN and len(quiet) == 0
+            detail = "%d before the cease, %d in the 10 s after" % (len(early), len(quiet))
+
+            if ok:
+                ctx.tester_link(False)
+                time.sleep(2.0)
+                ctx.tester_link(True)
+                t_up = now_ns()
+                st = dut.wait_status(lambda s: s.asCapable, 12.0)
+                back = _reqs(ctx, dut_id, t_up, now_ns())
+                first = (back[0].ts - t_up) / 1e9 if back else float("inf")
+                ok = first <= 3.0 and st is not None
+                detail += "; after the link toggle the first at %.1f s, asCapable %s" % (first, st is not None)
+
+        else:
+            # the 10 s quiet window began some 2 s into the cease: it ends inside that window
+            ok = len(early) >= CEASE_RUN and 0 < len(quiet) <= 6
+            detail = "%d before the cease, %d in the 10 s after (resumed after 8 s)" % (len(early), len(quiet))
+
+        out.append((name, ok, detail))
+        dut.stop()
+
+    return out
+
+
 def g2_responder(ctx: Context) -> list:
     """G2.4 the DUT's Pdelay_Resp: within 10 ms, the right fields."""
     ctx.responder()
@@ -1413,6 +1480,7 @@ CHECKS = [
     ("g2-rate-delay", g2_rate_delay),
     ("g2-latency", g2_latency),
     ("g2-ascapable", g2_ascapable),
+    ("g2-cease", g2_cease),
     ("g2-responder", g2_responder),
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),

@@ -29,6 +29,7 @@
 
 #define NRR_MAX_DEVIATION (1e-3) ///< a ratio further than 1000 ppm from 1 is a step or an outlier, not a rate
 #define RATE_RING_LEN (PTP_GPTP_NRR_WINDOW + 1)
+#define PDELAY_CEASE_RUN (3)          ///< successive requests answered by two clocks that cease the requests
 
 // ---- asCapable ----
 
@@ -255,6 +256,8 @@ static void pdelay_send_req(void) {
     PD.haveResp = false;
     PD.haveRespFollowUp = false;
     PD.responses = 0;
+    PD.firstClock = 0;
+    PD.otherClock = false;
 
     ptp_transmit_enqueue(&msg);
 
@@ -274,9 +277,57 @@ void ptp_gptp_pdelay_reset(void) {
     nsToTsI(&S.network.meanPathDelay, 0);
 }
 
+/**
+ * The multiple-responder cease (Milan v1.2 4.2.6.2.5), judged as a request's
+ * window closes: answers from more than one clockIdentity to each of three
+ * successive Pdelay_Req stop the requests for S.gptp.ceaseS. A link toggle
+ * ends it too, as ptp_gptp_link_state() resets this state.
+ *
+ * @return true while no request is to be sent
+ */
+static bool pdelay_cease_close(void) {
+    if (S.gptp.ceaseS == 0) {
+        PD.otherRun = 0;
+        return false;
+    }
+
+    PD.otherRun = PD.otherClock ? (uint8_t)(PD.otherRun + 1) : 0;
+
+    if (PD.otherRun < PDELAY_CEASE_RUN) {
+        return false;
+    }
+
+    PD.otherRun = 0;
+    PD.ceased = true;
+    PD.ceaseTmr = 0;
+    PD.ceaseTotal++;
+
+    CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+    CLILOG(S.logging.info, "Pdelay_Req ceased for %u s: %u in a row answered by more than one clock\n",
+           (unsigned)S.gptp.ceaseS, (unsigned)PDELAY_CEASE_RUN);
+
+    return true;
+}
+
 void ptp_gptp_pdelay_tick(void) {
     if (!S.gptp.linkUp || S.gptp.pdelayStopped) {
         return;
+    }
+
+    if (PD.ceased) {
+        PD.ceaseTmr++;
+
+        if ((S.gptp.ceaseS > 0) && (PD.ceaseTmr < S.gptp.ceaseS * ptp_gptp_log_to_ticks(0))) {
+            return;
+        }
+
+        // over: a request at once
+        PD.ceased = false;
+        PD.otherClock = false;
+        PD.tmr = UINT16_MAX;
+
+        CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+        CLILOG(S.logging.info, "Pdelay_Req cease over\n");
     }
 
     PD.tmr++;
@@ -324,6 +375,10 @@ void ptp_gptp_pdelay_tick(void) {
         ptp_gptp_pdelay_judge();
     }
 
+    if (pdelay_cease_close()) {
+        return;
+    }
+
     pdelay_send_req();
 }
 
@@ -343,6 +398,13 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
     }
 
     if (pHeader->messageType == PTP_MT_PDelay_Resp) {
+        // the cease counts clocks, not ports
+        if (PD.responses == 0) {
+            PD.firstClock = pHeader->clockIdentity;
+        } else if (pHeader->clockIdentity != PD.firstClock) {
+            PD.otherClock = true;
+        }
+
         // counted until the next request, also after this one completed: a
         // second responder may answer after the first exchange is done
         PD.responses++;

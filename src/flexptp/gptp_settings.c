@@ -74,6 +74,15 @@ bool ptp_gptp_get_path_retain(void) {
     return S.gptp.pathRetain;
 }
 
+void ptp_gptp_set_cease(uint16_t seconds) {
+    S.gptp.ceaseS = seconds;
+    apply();
+}
+
+uint16_t ptp_gptp_get_cease(void) {
+    return S.gptp.ceaseS;
+}
+
 // ---- reverse sync ----
 
 void ptp_rsync_enable(bool en) {
