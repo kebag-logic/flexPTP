@@ -165,7 +165,11 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
     header.messageType = PTP_MT_Follow_Up;
     header.messageLength = followUp.size;
     header.control = PTP_CON_Follow_Up;
-    // ptp_clear_flags(&(header.flags));
+
+    // 802.1AS: the Sync's twoStepFlag is not the Follow_Up's, whose flags are all FALSE (11.4.2.3, Table 11-4)
+    if (ptp_gptp_profile_is_gptp()) {
+        ptp_clear_flags(&header.flags);
+    }
 
     // write fields
     ptp_construct_binary_header(followUp.data, &header); // insert header

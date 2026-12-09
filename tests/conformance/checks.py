@@ -733,6 +733,10 @@ def g3_grandmaster(ctx: Context) -> list:
             "Follow_Up for every Sync": f is not None,
             "Follow_Up information TLV": f is not None and f.msg.info is not None,
             "Follow_Up controlField 2": f is not None and f.msg.hdr.control == 2,
+            # twoStepFlag is defined for Sync and Pdelay_Resp only; every other flag is FALSE (IEEE 802.1AS-2011
+            # 11.4.2.3, Table 11-4)
+            "Follow_Up flags 0": f is not None and f.msg.hdr.flags == 0,
+            "Sync flags: twoStepFlag alone": s.hdr.flags == gptp.FLAG_TWO_STEP,
             "preciseOriginTimestamp near the Sync": f is not None and abs(f.msg.precise_origin - c.ts) < 1_000_000,
         }
         errors += [k for k, ok in checks.items() if not ok]
