@@ -51,6 +51,29 @@ bool ptp_gptp_get_gm_capable(void) {
     return S.gptp.gmCapable;
 }
 
+bool ptp_gptp_set_minor_version(uint8_t minor) {
+    if (minor > 1) {
+        return false;
+    }
+
+    S.gptp.minorVersion = minor;
+    apply();
+    return true;
+}
+
+uint8_t ptp_gptp_get_minor_version(void) {
+    return S.gptp.minorVersion;
+}
+
+void ptp_gptp_set_path_retain(bool en) {
+    S.gptp.pathRetain = en;
+    apply();
+}
+
+bool ptp_gptp_get_path_retain(void) {
+    return S.gptp.pathRetain;
+}
+
 // ---- reverse sync ----
 
 void ptp_rsync_enable(bool en) {

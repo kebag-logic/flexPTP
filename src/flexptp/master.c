@@ -42,10 +42,10 @@ static uint32_t announceBaseSize; ///< Announce with the profile's static TLVs, 
 #define PATH_TRACE_TLV_LEN (4 + 8) ///< a path trace TLV holding our clockIdentity alone
 
 /**
- * minorVersionPTP of the messages we send: 1 in 802.1AS-2020, 0 otherwise.
+ * minorVersionPTP of the messages we send: the 802.1AS setting (gptp_settings.h), 0 otherwise.
  */
 static uint8_t minor_version() {
-    return ptp_gptp_profile_is_gptp() ? PTP_GPTP_MINOR_VERSION : 0;
+    return ptp_gptp_profile_is_gptp() ? S.gptp.minorVersion : 0;
 }
 
 static void ptp_init_announce_header() {
@@ -165,7 +165,11 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
     header.messageType = PTP_MT_Follow_Up;
     header.messageLength = followUp.size;
     header.control = PTP_CON_Follow_Up;
-    // ptp_clear_flags(&(header.flags));
+
+    // 802.1AS: the Sync's twoStepFlag is not the Follow_Up's, whose flags are all FALSE (11.4.2.3, Table 11-4)
+    if (ptp_gptp_profile_is_gptp()) {
+        ptp_clear_flags(&header.flags);
+    }
 
     // write fields
     ptp_construct_binary_header(followUp.data, &header); // insert header
@@ -450,9 +454,9 @@ void ptp_master_update_intervals() {
         return;
     }
 
-    S.master.syncTickPeriod = ptp_logi2ms(S.profile.logSyncPeriod) / PTP_HEARTBEAT_TICKRATE_MS;
-    S.master.announceTickPeriod = ptp_logi2ms(S.profile.logAnnouncePeriod) / PTP_HEARTBEAT_TICKRATE_MS;
-    S.master.pdelayReqTickPeriod = ptp_logi2ms((S.profile.logDelayReqPeriod == PTP_LOGPER_SYNCMATCHED) ? S.profile.logSyncPeriod : S.profile.logDelayReqPeriod) / PTP_HEARTBEAT_TICKRATE_MS;
+    S.master.syncTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms(S.profile.logSyncPeriod));
+    S.master.announceTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms(S.profile.logAnnouncePeriod));
+    S.master.pdelayReqTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms((S.profile.logDelayReqPeriod == PTP_LOGPER_SYNCMATCHED) ? S.profile.logSyncPeriod : S.profile.logDelayReqPeriod));
 }
 
 void ptp_master_enable() {

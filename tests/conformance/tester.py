@@ -443,7 +443,9 @@ class GrandMaster:
     The grandmaster time is CLOCK_REALTIME + time_offset_ns. Every attribute
     can be changed while it runs: the priority vector, path_trace (None: just
     our identity; False: no TLV), steps_removed, sync_source (a PortIdentity
-    to send Sync/Follow_Up from instead of ours), send_sync / send_announce.
+    to send Sync/Follow_Up from instead of ours), send_sync / send_announce,
+    fu_mode ("paired"; "none": Sync alone; "wrong_seq": each Follow_Up with a
+    sequenceId 1000 off its Sync's).
     """
 
     def __init__(self, ep: Endpoint, *, identity: Optional[bytes] = None, port: int = 1,
@@ -473,6 +475,7 @@ class GrandMaster:
         self.sync_source: Optional[PortIdentity] = None
         self.send_sync = True
         self.send_announce = True
+        self.fu_mode = "paired"
 
         self.sync_seq = 0
         self.announce_seq = 0
@@ -522,13 +525,15 @@ class GrandMaster:
             )
         )
 
-        if t1 is None:
+        if t1 is None or self.fu_mode == "none":
+            self.sync_seq = (self.sync_seq + 1) & 0xFFFF
             return
 
+        fu_seq = self.sync_seq if self.fu_mode == "paired" else (self.sync_seq + 1000) & 0xFFFF
         self.ep.send(
             gptp.build_follow_up(
                 src,
-                self.sync_seq,
+                fu_seq,
                 t1 + self.time_offset_ns,
                 domain=self.domain,
                 log_interval=self.log_sync,

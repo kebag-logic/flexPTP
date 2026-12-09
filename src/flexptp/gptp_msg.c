@@ -44,7 +44,7 @@ void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t leng
     pHeader->messageType = type;
     pHeader->transportSpecific = PTP_TSPEC_GPTP_8021AS;
     pHeader->versionPTP = 2;
-    pHeader->minorVersionPTP = PTP_GPTP_MINOR_VERSION;
+    pHeader->minorVersionPTP = S.gptp.minorVersion;
     pHeader->messageLength = length;
     pHeader->domainNumber = domain;
 

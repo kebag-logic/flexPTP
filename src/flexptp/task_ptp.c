@@ -11,6 +11,7 @@
 #include "ptp_defs.h"
 #include "ptp_types.h"
 #include "settings_interface.h"
+#include "timeutils.h"
 
 #include <flexptp_options.h>
 #include <time.h>
@@ -157,10 +158,10 @@ static PtpMsgBufBlock sRawTxMsgBufPool[TX_PACKET_FIFO_LENGTH];
 // clang-format off
 
 /**
- * Provide the flexPTP with periodic ticks of PTP_HEARTBEAT_TICKRATE_MS intervals.
+ * Provide the flexPTP with periodic ticks of PTP_HEARTBEAT_TICK_US intervals.
  * This function is only exposed if operating in FLEXPTP_OSLESS mode!
  * 
- * Call this function at PTP_HEARTBEAT_TICKRATE_MS intervals if operating in FLEXPTP_OSLESS
+ * Call this function at PTP_HEARTBEAT_TICK_US intervals if operating in FLEXPTP_OSLESS
  * mode, otherwise flexPTP manages it.
  */
 #ifndef FLEXPTP_OSLESS
@@ -239,7 +240,7 @@ void ptp_start_heartbeat_tmr() {
 #elif defined(FLEXPTP_LINUX)
     struct itimerspec its = {
         .it_interval = {
-            .tv_sec = PTP_HEARTBEAT_TICKRATE_MS / 1000, .tv_nsec = (PTP_HEARTBEAT_TICKRATE_MS % 1000) * 1000000},
+            .tv_sec = PTP_HEARTBEAT_TICK_US / 1000000, .tv_nsec = (PTP_HEARTBEAT_TICK_US % 1000000) * 1000},
         .it_value = {.tv_sec = 1, .tv_nsec = 0} // just some non-zero value
     };
     timer_settime(sHeartBeatTmr, 0, &its, NULL);
@@ -287,8 +288,7 @@ bool ptp_aux_timer_set(uint32_t period_us) {
     if (period_us == 0) {
         sAuxPeriodTicks = 0;
     } else {
-        uint32_t period_ms = (period_us + 500) / 1000;
-        uint32_t ticks = (period_ms + PTP_HEARTBEAT_TICKRATE_MS / 2) / PTP_HEARTBEAT_TICKRATE_MS;
+        uint32_t ticks = (period_us + PTP_HEARTBEAT_TICK_US / 2) / PTP_HEARTBEAT_TICK_US;
         sAuxPeriodTicks = MAX(ticks, 1);
     }
 
@@ -552,6 +552,21 @@ bool ptp_event_enqueue(const PtpCoreEvent *event) {
     }
 #endif
     return ok;
+}
+
+/**
+ * Move a timestamp from where the hardware took it to the reference plane (IEEE 802.1AS-2011 8.4.3, its NOTE 2):
+ * egressTimestamp = egressMeasuredTimestamp + egressLatency, ingressTimestamp = ingressMeasuredTimestamp -
+ * ingressLatency. A zero timestamp, a message's without one, stays zero.
+ */
+static void to_reference_plane(TimestampI *pTs, int32_t latency_ns) {
+    if ((latency_ns == 0) || ((pTs->sec == 0) && (pTs->nanosec == 0))) {
+        return;
+    }
+
+    TimestampI l;
+    nsToTsI(&l, latency_ns);
+    addTime(pTs, pTs, &l);
 }
 
 // put ptp message onto processing queue
@@ -908,9 +923,10 @@ fifo_pop(&sNotificationFIFO, &notification);
                 CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
                 CLILOG(S.logging.info, "Transmit timestamp lost (%u), message released.\n", ts.uid);
             } else if (pRawMsg != NULL) {
-                // insert the timestamp
+                // insert the timestamp, moved from where it was taken to the reference plane
                 pRawMsg->ts.sec = ts.seconds;
                 pRawMsg->ts.nanosec = ts.nanoseconds;
+                to_reference_plane(&pRawMsg->ts, S.hwoptions.egressLatency_ns);
 
                 // set the 'sent' flag
                 msgb_set_sent(&sRawTxMsgBuf, pRawMsg);
@@ -982,6 +998,9 @@ fifo_pop(&sNotificationFIFO, &notification);
             // fetch message
             RawPtpMessage *pRawMsg = msgb_get_by_uid(&sRawRxMsgBuf, uid);
             if (pRawMsg != NULL) {
+                // the timestamp, moved from where it was taken to the reference plane
+                to_reference_plane(&pRawMsg->ts, -S.hwoptions.ingressLatency_ns);
+
                 // process packet
                 ptp_process_packet(pRawMsg);
 

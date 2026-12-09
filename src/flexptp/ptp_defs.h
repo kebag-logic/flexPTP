@@ -125,7 +125,15 @@ extern const uint8_t PTP_ETHERNET_PEER_DELAY[6]; ///< PTP's L2 Peer_Delay Ethern
 #endif
 
 #ifndef PTP_HEARTBEAT_TICKRATE_MS
-#define PTP_HEARTBEAT_TICKRATE_MS (31) ///< Heartbeat ticking period
+#define PTP_HEARTBEAT_TICKRATE_MS (31) ///< Heartbeat ticking period, for a port whose timer takes milliseconds
+#endif
+
+#ifndef PTP_HEARTBEAT_TICK_US
+/// The heartbeat's exact period in microseconds, the unit of every tick conversion in the core. A port whose
+/// timer takes finer units sets it: the Linux daemon 31 250, 1/32 s. Only a period that divides 125 ms (and
+/// so every power-of-two interval from it up) sends the gPTP messages at their exact mean interval (IEEE
+/// 802.1AS-2020 10.7.2.1, 11.5.2.1): a 31 ms tick sends every 124 ms and 992 ms.
+#define PTP_HEARTBEAT_TICK_US (PTP_HEARTBEAT_TICKRATE_MS * 1000)
 #endif
 
 #ifndef PTP_PORT_ID
@@ -235,7 +243,8 @@ extern const uint8_t PTP_ETHERNET_PEER_DELAY[6]; ///< PTP's L2 Peer_Delay Ethern
 
 // ----------------
 
-#define FLEXPTP_MS_TO_TICKS(ms) ((ms + (PTP_HEARTBEAT_TICKRATE_MS - 1)) / PTP_HEARTBEAT_TICKRATE_MS)  ///< Interval conversion between milliseconds and ticks
+#define FLEXPTP_MS_TO_TICKS(ms) (((uint32_t)(ms) * 1000u + (PTP_HEARTBEAT_TICK_US - 1)) / PTP_HEARTBEAT_TICK_US) ///< Ticks to cover a duration in milliseconds (rounded up)
+#define FLEXPTP_MS_IN_TICKS(ms) ((uint32_t)(ms) * 1000u / PTP_HEARTBEAT_TICK_US) ///< Whole ticks in a duration in milliseconds (rounded down)
 
 #define FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS (20)
 

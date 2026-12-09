@@ -229,9 +229,13 @@ void ptp_process_event(const PtpCoreEvent *event) {
     } break;
     case PTP_CEV_BMCA_STATE_CHANGED: {
         PtpBmcaFsmState bmcaState = event->w.w;
+        // one role at a time: a port that turns SLAVE stops sending Announce, Sync and Follow_Up, and one that
+        // turns MASTER stops following a master (IEEE 802.1AS-2011 10.2.11, 10.3.13: both on a MasterPort only)
         if (bmcaState == PTP_BMCA_SLAVE) {
+            ptp_master_disable();
             ptp_slave_enable();
         } else if (bmcaState == PTP_BMCA_MASTER) {
+            ptp_slave_disable();
             ptp_master_enable();
         } else {
             ptp_slave_disable();

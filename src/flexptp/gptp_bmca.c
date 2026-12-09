@@ -359,6 +359,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.timeSource = ann.timeSource;
     B.pathTraceN = pathN;
     memcpy(B.pathTrace, path, pathN * sizeof(uint64_t));
+    B.pathTlv = (tlv != NULL);
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;
@@ -366,6 +367,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     if (!fromMaster) {
         // a new master: its Syncs are awaited from now
         B.syncTmr = 0;
+        B.syncPending = false;
         B.masterLogSync = S.gptp.logSync;
     }
 
@@ -383,8 +385,11 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         return;
     }
 
+    // sync information is a Sync and the Follow_Up of its sequenceId, before the next Sync (IEEE 802.1AS-2011
+    // 11.2.13): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another one's does not
     if (pHeader->messageType == PTP_MT_Sync) {
-        B.syncTmr = 0;
+        B.syncSeq = pHeader->sequenceID;
+        B.syncPending = true;
 
         // the master's Sync interval paces the reverse sync
         if (B.masterLogSync != pHeader->logMessagePeriod) {
@@ -392,6 +397,11 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
             ptp_gptp_rsync_update();
         }
     } else {
+        if (B.syncPending && (pHeader->sequenceID == B.syncSeq)) {
+            B.syncTmr = 0;
+        }
+        B.syncPending = false;
+
         // the Follow_Up information TLV: the grandmaster's rate and time base
         uint32_t size = MIN(pHeader->messageLength, pRawMsg->size);
 

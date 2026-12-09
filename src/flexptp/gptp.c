@@ -55,7 +55,7 @@ uint32_t ptp_gptp_log_to_us(int8_t logInterval) {
 
 uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
     uint32_t us = ptp_gptp_log_to_us(logInterval);
-    uint32_t tick_us = PTP_HEARTBEAT_TICKRATE_MS * 1000;
+    uint32_t tick_us = PTP_HEARTBEAT_TICK_US;
 
     uint32_t ticks = (us + tick_us / 2) / tick_us;
 
@@ -91,6 +91,8 @@ void ptp_gptp_init(void) {
     S.gptp.neighborPropDelayThresh_ns = PTP_GPTP_NEIGHBOR_PROP_DELAY_THRESH_NS;
     S.gptp.allowedLostResponses = PTP_GPTP_ALLOWED_LOST_RESPONSES;
     S.gptp.gmCapable = true;
+    S.gptp.minorVersion = PTP_GPTP_MINOR_VERSION;
+    S.gptp.pathRetain = false;
 
     memset(&S.gptp.rsync, 0, sizeof(S.gptp.rsync));
     S.gptp.rsync.domain = PTP_GPTP_RSYNC_DOMAIN;
@@ -99,6 +101,11 @@ void ptp_gptp_init(void) {
 
 void ptp_gptp_reset(void) {
     S.gptp.enabled = ptp_gptp_profile_is_gptp();
+
+    // an 802.1AS clock whose variance is not known announces 17258, not the IEEE 1588 "not computed"
+    if (S.gptp.enabled) {
+        S.capabilities.grandmasterClockVariance = PTP_GPTP_OFFSET_SCALED_LOG_VARIANCE;
+    }
 
     // the initial intervals: the profile's
     S.gptp.logPdelay = (S.profile.logDelayReqPeriod == PTP_LOGPER_SYNCMATCHED) ? 0 : S.profile.logDelayReqPeriod;

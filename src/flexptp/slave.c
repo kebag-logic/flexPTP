@@ -54,6 +54,19 @@ static void ptp_tune_clock(float tuning_ppb) {
 #define PTP_FC_TIME_PROPAGATION_CYCLES (2) //< Fast compensation: no. of time propagation cycles
 
 /**
+ * Start the Sync cycles afresh: forget the previous Sync's timestamps, its time error and any coarse correction in
+ * progress. After a clock step, a period, a skew or a time error measured across it is meaningless: one such skew is
+ * thousands of ppm, and the tuning keeps it. The tuning itself stays, the clock's last frequency.
+ */
+static void ptp_slave_restart_cycles() {
+    S.slave.prevSyncMa = zeroTs;
+    S.slave.prevSyncSl = zeroTs;
+    S.slave.prevTimeError = zeroTs;
+    S.slave.fastCompState = PTP_FC_IDLE;
+    S.slave.fastCompCntr = 0;
+}
+
+/**
  * Perform clock correction based on gathered timestamps.
  */
 static void ptp_perform_correction() {
@@ -159,13 +172,18 @@ static void ptp_perform_correction() {
             // print info
             CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
             CLILOG(S.logging.info, "Time difference has exceeded the coarse correction threshold [%" __PRI64_PREFIX "dns], compensation commenced!\n", d_ns);
+
+            // This Sync starts the skew estimates: the one before it may lie across the step that tripped the
+            // threshold (the grandmaster's own time step), and a period spanning it gives a skew of thousands of
+            // ppm, which the tuning keeps for ever.
+            S.slave.fastCompState = PTP_FC_SKEW_CORRECTION;
+            S.slave.fastCompCntr = 0;
+            goto retain_cycle_data;
         }
 
         uint8_t fccntr = S.slave.fastCompCntr;
         switch (fcs) {
-        case PTP_FC_IDLE:
-            fcs = PTP_FC_SKEW_CORRECTION;
-            fccntr = 0;
+        case PTP_FC_IDLE: // left above, on the Sync that tripped the threshold
         case PTP_FC_SKEW_CORRECTION:
             if (fccntr == PTP_FC_SKEW_CORRECTION_CYCLES) {
                 fcs = PTP_FC_TIME_CORRECTION;
@@ -296,6 +314,11 @@ static void ptp_commence_e2e_correction() {
     subTime(&d, &S.slave.scd.t[T2], &S.slave.scd.t[T1]);
     if (d.sec != 0) {
         PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
+
+        // this Sync was timestamped on the old timescale: the cycles restart on the new one
+        ptp_slave_restart_cycles();
+        PTP_SERVO_RESET();
+        return;
     }
 
     // run servo only if issuing Delay_Requests is not syncmatched
@@ -584,7 +607,7 @@ void ptp_slave_enable() {
     S.slave.enabled = true;
 
     if (S.profile.logDelayReqPeriod != PTP_LOGPER_SYNCMATCHED) {
-        S.slave.delReqTickPeriod = ptp_logi2ms(S.profile.logDelayReqPeriod) / PTP_HEARTBEAT_TICKRATE_MS;
+        S.slave.delReqTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms(S.profile.logDelayReqPeriod));
     }
 }
 

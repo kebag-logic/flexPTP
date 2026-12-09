@@ -46,6 +46,7 @@ ANNOUNCE_TIMEOUT_S = (2.5, 5.0)  # 3 announce intervals of 1 s
 SYNC_TIMEOUT_S = (0.25, 1.2)     # 3 sync intervals of 125 ms
 
 RSYNC_DEFAULT_S = 0.9 * 0.125    # 90 % of the incoming Sync interval
+RSYNC_FU_GRACE_S = 0.3           # a Follow_Up follows its Sync within this, on a loaded host too
 IDLE_CPU_MAX = 0.02              # flexptpd idle CPU share (G1.3)
 TERM_WITHIN_S = 1.0
 
@@ -340,6 +341,64 @@ def g2_rate_delay(ctx: Context) -> list:
     return out
 
 
+LATENCY_NS = 40_000                     # large against veth's jitter, so a shift of half of it stands out
+LATENCY_TOL_NS = 5_000
+
+
+def _settled(dut: Dut, gm_id: bytes) -> Optional[tuple]:
+    """(median meanLinkDelay, median clock error) of a DUT once it is a settled slave of the tester, or None."""
+    if wait_slave_to(dut, gm_id) is None:
+        return None
+
+    time.sleep(12.0)
+    since = time.monotonic()
+    mlds = []
+
+    while time.monotonic() < since + 4.0:
+        mlds.append(dut.status().meanLinkDelay_ns)
+        time.sleep(0.2)
+
+    errs = dut.vclock_errors(since)
+    return (median(mlds), median(errs)) if errs else None
+
+
+def g2_latency(ctx: Context) -> list:
+    """G2.5 the timestamps at the reference plane (IEEE 802.1AS-2011 8.4.3, its NOTE 2): with "ptp latency INGRESS
+    EGRESS" the egress timestamps are taken that much later and the ingress ones that much earlier. Against the same
+    DUT without them, its meanLinkDelay is (ingress + egress) / 2 less, and as a slave its clock settles
+    (ingress - egress) / 2 from the grandmaster's:
+    a: ingress 40 us: meanLinkDelay 20 us less, the clock 20 us ahead;
+    b: egress 40 us: meanLinkDelay 20 us less, the clock 20 us behind."""
+    ctx.responder()
+    gm = ctx.gm()
+    seen = {}
+
+    for name, config in (("base", []), ("G2.5a", ["ptp latency %d 0" % LATENCY_NS]),
+                         ("G2.5b", ["ptp latency 0 %d" % LATENCY_NS])):
+        dut = ctx.dut(config, offset_ns=0, drift_ppb=0)
+        seen[name] = _settled(dut, gm.identity)
+        dut.stop()
+
+    if seen["base"] is None:
+        return [("G2.5", False, "never a settled slave without latencies")]
+
+    mld0, err0 = seen["base"]
+    out = []
+
+    for name, sign in (("G2.5a", 1), ("G2.5b", -1)):
+        if seen[name] is None:
+            out.append((name, False, "never a settled slave"))
+            continue
+
+        d_mld = seen[name][0] - mld0
+        d_err = seen[name][1] - err0
+        ok = abs(d_mld + LATENCY_NS / 2) <= LATENCY_TOL_NS and abs(d_err - sign * LATENCY_NS / 2) <= LATENCY_TOL_NS
+        out.append((name, ok, "meanLinkDelay %+d ns (expected %+d), clock error %+d ns (expected %+d), against %d ns and %d ns" % (
+            d_mld, -LATENCY_NS // 2, d_err, sign * LATENCY_NS // 2, mld0, err0)))
+
+    return out
+
+
 def _ascap_cycle(dut: Dut, cause: Callable, cure: Callable, drop_within: float) -> tuple:
     """(dropped after s, back after s): asCapable goes away with cause(), returns with cure()."""
     t0 = time.monotonic()
@@ -601,6 +660,30 @@ def g3_bmca(ctx: Context) -> list:
     return out
 
 
+def g3_slave_silent(ctx: Context) -> list:
+    """G3.10 a SLAVE port sends no Announce (IEEE 802.1AS-2011 10.3.13, Announce only on a MasterPort) and no Sync
+    or Follow_Up (10.2.11, PortSyncSyncSend on a MasterPort): the DUT, grandmaster alone, then a slave of a better
+    grandmaster, sends none of them in 5 s."""
+    ctx.responder()
+    dut = ctx.dut()
+
+    if wait_master(dut) is None:
+        return [("G3.10", False, "never MASTER alone: %r" % dut.status())]
+
+    gm = ctx.gm()
+
+    if wait_slave_to(dut, gm.identity) is None:
+        return [("G3.10", False, "never SLAVE to the tester: %r" % dut.status())]
+
+    time.sleep(1.0)
+    dut_id = dut.identity()
+    t0 = now_ns()
+    time.sleep(5.0)
+    sent = ctx.dut_frames(dut_id, types=(gptp.ANNOUNCE, gptp.SYNC, gptp.FOLLOW_UP), since=t0, domain=0)
+    kinds = sorted({gptp.MSG_NAMES.get(c.msg.hdr.msg_type, hex(c.msg.hdr.msg_type)) for c in sent})
+    return [("G3.10", not sent, "as SLAVE, after being MASTER: %d sent in 5 s %s" % (len(sent), kinds))]
+
+
 def g3_timeouts(ctx: Context) -> list:
     """G3.2 announce receipt timeout and sync receipt timeout: reselection
     after 3 intervals."""
@@ -647,6 +730,39 @@ def g3_timeouts(ctx: Context) -> list:
         took, SYNC_TIMEOUT_S[0], SYNC_TIMEOUT_S[1], st)))
 
     gm.send_sync = True
+    return out
+
+
+def g3_sync_info(ctx: Context) -> list:
+    """G3.11 only a Sync with its own Follow_Up is sync information (IEEE 802.1AS-2011 11.2.13: a Follow_Up of the
+    Sync's sequenceId, before the next Sync); the master information ages on syncReceiptTimeout without it (10.3.10,
+    3 Sync intervals), as when the Sync stops (G3.2b):
+    a: Sync with no Follow_Up;
+    b: every Follow_Up with a sequenceId not its Sync's."""
+    ctx.responder()
+    gm = ctx.gm()
+    dut = ctx.dut()
+    out = []
+
+    for name, mode in (("G3.11a", "none"), ("G3.11b", "wrong_seq")):
+        gm.fu_mode = "paired"
+
+        if wait_slave_to(dut, gm.identity) is None:
+            out.append((name, False, "never SLAVE to the tester: %r" % dut.status()))
+            continue
+
+        time.sleep(2.0)
+        before = dut.status().syncTimeouts
+        t0 = time.monotonic()
+        gm.fu_mode = mode
+        st = dut.wait_status(lambda s: s.syncTimeouts > before or s.portState != SLAVE, SYNC_TIMEOUT_S[1] + 1,
+                             poll=0.01)
+        took = time.monotonic() - t0
+        ok = st is not None and SYNC_TIMEOUT_S[0] <= took <= SYNC_TIMEOUT_S[1]
+        out.append((name, ok, "Sync on, Follow_Up %s: reselected after %.3f s (expected %.2f..%.2f), %r" % (
+            mode, took, SYNC_TIMEOUT_S[0], SYNC_TIMEOUT_S[1], st)))
+
+    gm.fu_mode = "paired"
     return out
 
 
@@ -733,6 +849,10 @@ def g3_grandmaster(ctx: Context) -> list:
             "Follow_Up for every Sync": f is not None,
             "Follow_Up information TLV": f is not None and f.msg.info is not None,
             "Follow_Up controlField 2": f is not None and f.msg.hdr.control == 2,
+            # twoStepFlag is defined for Sync and Pdelay_Resp only; every other flag is FALSE (IEEE 802.1AS-2011
+            # 11.4.2.3, Table 11-4)
+            "Follow_Up flags 0": f is not None and f.msg.hdr.flags == 0,
+            "Sync flags: twoStepFlag alone": s.hdr.flags == gptp.FLAG_TWO_STEP,
             "preciseOriginTimestamp near the Sync": f is not None and abs(f.msg.precise_origin - c.ts) < 1_000_000,
         }
         errors += [k for k, ok in checks.items() if not ok]
@@ -800,6 +920,254 @@ def g3_path_trace(ctx: Context) -> list:
         got = dut.status()
         published = "nothing" if got is None else "%d entries" % len(got.path_trace)
         out.append((name, st is not None, "a %d-entry trace: %s published" % (len(trace), published)))
+    return out
+
+
+def g3_path_retain(ctx: Context) -> list:
+    """G3.12 a better master's Announce without a path trace TLV:
+    a: by default the path trace is then empty (IEEE 802.1AS-2020 10.3.9.23 NOTE 2, 10.3.11.2.1 d));
+    b: with "ptp gptp pathretain on" it is left as it was (IEEE 802.1AS-2011 10.3.10.2.1 d): the pathTrace is
+       copied only from a path trace TLV), here the DUT alone from when it was grandmaster; an Announce with a TLV
+       then sets it (the master's trace, then the DUT), and one without it leaves it so."""
+    out = []
+    gm_id = bytes.fromhex("020000fffe0000c3")
+    ctx.responder()
+
+    for name, config in (("G3.12a", []), ("G3.12b", ["ptp gptp pathretain on"])):
+        dut = ctx.dut(config)
+
+        if wait_master(dut) is None:
+            out.append((name, False, "never MASTER alone: %r" % dut.status()))
+            dut.stop()
+            continue
+
+        dut_id = dut.identity()
+        dut.wait_status(lambda s: s.path_trace == [dut_id], 3.0)
+        gm = ctx.gm(identity=gm_id, path_trace=False)
+        want = [] if name == "G3.12a" else [dut_id]
+        st = dut.wait_status(lambda s, w=want: s.portState == SLAVE and s.path_trace == w, SLAVE_WITHIN_S)
+        detail = "no TLV: %s" % _path(dut.status())
+
+        if name == "G3.12b" and st is not None:
+            gm.path_trace = None                     # the master's own identity as its trace
+            st = dut.wait_status(lambda s: s.portState == SLAVE and s.path_trace == [gm_id, dut_id], 5.0)
+            detail += "; a TLV: %s" % _path(dut.status())
+
+            if st is not None:
+                gm.path_trace = False
+                time.sleep(3.0)
+                st = dut.status()
+                st = st if st is not None and st.path_trace == [gm_id, dut_id] else None
+                detail += "; no TLV again: %s" % _path(dut.status())
+
+        out.append((name, st is not None, detail))
+        gm.send_announce = False
+        gm.send_sync = False
+        dut.stop()
+
+    return out
+
+
+MEAN_TOL = 0.001                 # a mean message interval: +/-0.1 %, against the exact value
+
+
+def mean_interval(caps: list) -> float:
+    """The mean interval of a run of captures: the first to the last over their count, so only the two ends'
+    capture jitter enters it."""
+    return (caps[-1].ts - caps[0].ts) / 1e9 / (len(caps) - 1) if len(caps) > 1 else float("nan")
+
+
+def g3_mean_intervals(ctx: Context) -> list:
+    """G3.7 as grandmaster, the mean interval of Sync, Announce and Pdelay_Req over 10 s is the exact log
+    interval: 125 ms (-3), 1 s (0) and 1 s (0), within 0.1 % (IEEE 802.1AS-2020 10.7.2.1 and 11.5.2.1, a
+    mean interval; 11.5.2.3, 10.7.2.2 and 11.5.2.2 the defaults; Milan v1.2 4.2.6.2.2)."""
+    ctx.responder()
+    dut = ctx.dut()
+
+    if wait_master(dut) is None:
+        return [("G3.7", False, "never MASTER alone: %r" % dut.status())]
+
+    dut_id = dut.identity()
+    t0 = now_ns()
+    time.sleep(10.0)
+    out = []
+
+    for name, label, kind, nominal in (("G3.7a", "Sync", gptp.SYNC, 0.125), ("G3.7b", "Announce", gptp.ANNOUNCE, 1.0),
+                                       ("G3.7c", "Pdelay_Req", gptp.PDELAY_REQ, 1.0)):
+        caps = ctx.dut_frames(dut_id, types=kind, since=t0, domain=0)
+        mean = mean_interval(caps)
+        ok = len(caps) >= 9 and abs(mean - nominal) <= MEAN_TOL * nominal
+        out.append((name, ok, "%s: mean %.6f s over %d intervals, nominal %.3f s (%+.3f %%)" % (
+            label, mean, max(len(caps) - 1, 0), nominal, (mean / nominal - 1) * 100)))
+
+    return out
+
+
+GM_TIMESCALE_GAP_NS = 553_341_804_942    # as a board met it: its next grandmaster 553 s from the last one's timescale
+GM_SMALL_STEP_NS = 500_000_000          # a step the coarse correction handles alone: over 20 ms, under 1 s
+SKEW_SANE_PPB = 1_000_000.0             # two clocks within +/-100 ppm each (IEEE 802.1AS-2011 B.1.1), with margin
+LOCK_WITHIN_S = 30.0                    # the coarse correction and the servo's settling
+LOCKED_TE_NS = 1_000_000                # a time error this small, once settled
+SETTLE_MIN_S = 8.0                      # the earliest a lock counts: the coarse correction takes about 1 s
+
+
+def _wait_locked(dut: Dut):
+    """The first status, from SETTLE_MIN_S on, of a SLAVE that reports itself locked with a time error under 1 ms and a
+    tuning within +/-1000 ppm; None after LOCK_WITHIN_S."""
+    time.sleep(SETTLE_MIN_S)
+    return dut.wait_status(lambda s: s.portState == SLAVE and s.locked and abs(s.timeError_ns) < LOCKED_TE_NS
+                           and abs(s.tuning_ppb) < SKEW_SANE_PPB, LOCK_WITHIN_S - SETTLE_MIN_S)
+
+
+def _skews(log_path: str) -> list:
+    """The coarse correction's skew compensations the DUT logged, in ppb."""
+    out = []
+
+    with open(log_path, errors="replace") as f:
+        for line in f:
+            if "Skew compensation:" in line:
+                out.append(float(line.rsplit(":", 1)[1].split()[0]))
+
+    return out
+
+
+def g3_gm_timescale(ctx: Context) -> list:
+    """G3.9 a new grandmaster on another timescale: the DUT, a slave of grandmaster A, loses it and becomes master,
+    then takes grandmaster B, whose time is 553 s from A's. The coarse correction's first skew estimate must not span
+    the two grandmasters (a period of A's Sync to B's), and no estimate may leave the clock's tuning beyond what two
+    clocks within +/-100 ppm can need (IEEE 802.1AS-2011 B.1.1).
+    a: every skew compensation logged within +/-1000 ppm (none is needed where the clock is stepped to B's time);
+    b: SLAVE to B and locked, its time error under 1 ms and its tuning within +/-1000 ppm, within 30 s;
+    c: then B steps its own time by 553 s: the same, from the skew compensations after the step;
+    d: then by 0.5 s, which only the coarse correction handles: the same."""
+    ctx.responder()
+    a = ctx.gm()
+    dut = ctx.dut()
+
+    if wait_slave_to(dut, a.identity) is None:
+        return [("G3.9", False, "never SLAVE to grandmaster A: %r" % dut.status())]
+
+    time.sleep(6.0)
+    a.send_sync = False
+    a.send_announce = False
+
+    if wait_master(dut) is None:
+        return [("G3.9", False, "never MASTER once A went silent: %r" % dut.status())]
+
+    time.sleep(2.0)
+    b_id = bytes.fromhex("0447070000000b0b")
+    b = ctx.gm(identity=b_id, time_offset_ns=GM_TIMESCALE_GAP_NS)
+
+    if wait_slave_to(dut, b.identity) is None:
+        return [("G3.9", False, "never SLAVE to grandmaster B: %r" % dut.status())]
+
+    st = _wait_locked(dut)
+    skews = _skews(dut.log_path)
+    bad = [x for x in skews if abs(x) > SKEW_SANE_PPB]
+    out = [("G3.9a", not bad, "%d skew compensation(s) logged: %s" % (
+        len(skews), ", ".join("%.0f" % x for x in skews[:8]) or "none"))]
+    last = dut.status()
+    out.append(("G3.9b", st is not None, "after B came: %s; last: timeError %d ns, tuning %.0f ppb, %s" % (
+        "locked" if st is not None else "not locked within %.0f s" % LOCK_WITHIN_S,
+        last.timeError_ns, last.tuning_ppb, last.state_name)))
+
+    if st is None:
+        return out
+
+    # c: the same grandmaster steps its time by as much: the first skew estimate must not span the step either
+    n0 = len(skews)
+    b.time_offset_ns += GM_TIMESCALE_GAP_NS
+    st = _wait_locked(dut)
+    after = _skews(dut.log_path)[n0:]
+    bad = [x for x in after if abs(x) > SKEW_SANE_PPB]
+    last = dut.status()
+    out.append(("G3.9c", not bad and st is not None,
+                "B stepped its time %d s: %d skew compensation(s): %s; %s; last: timeError %d ns, tuning %.0f ppb" % (
+                    GM_TIMESCALE_GAP_NS // 1_000_000_000, len(after), ", ".join("%.0f" % x for x in after[:8]) or "none",
+                    "locked again" if st is not None else "not locked again within %.0f s" % LOCK_WITHIN_S,
+                    last.timeError_ns, last.tuning_ppb)))
+
+    if st is None:
+        return out
+
+    # d: a step under a second, past the coarse threshold (20 ms): its first skew estimate must start after it
+    n0 = len(_skews(dut.log_path))
+    b.time_offset_ns += GM_SMALL_STEP_NS
+    st = _wait_locked(dut)
+    after = _skews(dut.log_path)[n0:]
+    bad = [x for x in after if abs(x) > SKEW_SANE_PPB]
+    last = dut.status()
+    out.append(("G3.9d", bool(after) and not bad and st is not None,
+                "B stepped its time 0.5 s: %d skew compensation(s): %s; %s; last: timeError %d ns, tuning %.0f ppb" % (
+                    len(after), ", ".join("%.0f" % x for x in after[:8]) or "none",
+                    "locked again" if st is not None else "not locked again within %.0f s" % LOCK_WITHIN_S,
+                    last.timeError_ns, last.tuning_ppb)))
+
+    b.send_sync = False
+    b.send_announce = False
+    return out
+
+
+def _header_octets(caps: list) -> dict:
+    """The second header octet (minorVersionPTP, versionPTP) of each message type among the captures."""
+    seen = {}
+
+    for c in caps:
+        h = c.msg.hdr
+        seen.setdefault(gptp.MSG_NAMES.get(h.msg_type, hex(h.msg_type)), set()).add((h.minor_version << 4) | h.version)
+
+    return seen
+
+
+def _dut_messages(ctx: Context, dut: Dut, dut_id: bytes, seconds: float) -> list:
+    """Every message the DUT sends in `seconds` as grandmaster, with a Pdelay initiator so that its Pdelay_Resp and
+    Pdelay_Resp_Follow_Up are among them."""
+    init = PdelayInitiator(ctx.ep)
+    t0 = now_ns()
+    end = time.monotonic() + seconds
+
+    while time.monotonic() < end:
+        init.measure()
+        time.sleep(0.5)
+
+    return ctx.dut_frames(dut_id, since=t0)
+
+
+def g3_header_quality(ctx: Context) -> list:
+    """G3.8 as grandmaster, the clock quality of the Announce and the header's minorVersionPTP.
+    a: clockAccuracy 0xFE and offsetScaledLogVariance 0x436A, a clock whose values are not known (IEEE 802.1AS-2011
+       8.6.2.3 b) and 8.6.2.4 b) as IEEE 802.1AS-2011/Cor1-2013 changed it; IEEE 802.1AS-2020 8.6.2.3, 8.6.2.4).
+    b: by default every message carries minorVersionPTP 1 (IEEE 802.1AS-2020 10.6.2.2.4, 11.4.2.3).
+    c: with "ptp gptp minorversion 0" every message's second octet is 0x02: the upper nibble is reserved in IEEE
+       802.1AS-2011 (Table 10-4, Table 11-4) and sent as 0 (10.5.1, 11.4.1), the edition Milan v1.2 4.2.6 builds on."""
+    out = []
+    ctx.responder()
+
+    for name, config, want in (("G3.8b", [], 0x12), ("G3.8c", ["ptp gptp minorversion 0"], 0x02)):
+        dut = ctx.dut(config)
+
+        if wait_master(dut) is None:
+            return out + [(name, False, "never MASTER alone: %r" % dut.status())]
+
+        dut_id = dut.identity()
+        caps = _dut_messages(ctx, dut, dut_id, 4.0)
+
+        if name == "G3.8b":
+            anns = [c.msg for c in caps if c.msg.hdr.msg_type == gptp.ANNOUNCE]
+            bad = sorted({"clockAccuracy 0x%02x" % a.clock_accuracy for a in anns if a.clock_accuracy != 0xFE} |
+                         {"offsetScaledLogVariance 0x%04x" % a.variance for a in anns if a.variance != 0x436A})
+            out.append(("G3.8a", bool(anns) and not bad, "%d Announce: %s" % (
+                len(anns), "clockAccuracy 0xfe, offsetScaledLogVariance 0x436a" if not bad else ", ".join(bad))))
+
+        seen = _header_octets(caps)
+        kinds = {"Announce", "Sync", "Follow_Up", "Pdelay_Req", "Pdelay_Resp", "Pdelay_Resp_Follow_Up"}
+        bad = sorted("%s %s" % (k, "/".join("0x%02x" % v for v in sorted(vs))) for k, vs in seen.items() if vs != {want})
+        missing = sorted(kinds - set(seen))
+        out.append((name, not bad and not missing, "second octet 0x%02x expected; %s%s" % (
+            want, "every message as expected (%s)" % ", ".join(sorted(seen)) if not bad else "found " + ", ".join(bad),
+            "; none sent: " + ", ".join(missing) if missing else "")))
+        dut.stop()
+
     return out
 
 
@@ -892,8 +1260,8 @@ def g4_signaling(ctx: Context) -> list:
 
 # ---- G5: reverse sync -------------------------------------------------------------
 
-def _rsync_frames(ctx: Context, dut_id: bytes, since: int) -> list:
-    return [c for c in ctx.dut_frames(dut_id, types=gptp.SYNC, since=since) if c.domain != 0]
+def _rsync_frames(ctx: Context, dut_id: bytes, since: int, until: Optional[int] = None) -> list:
+    return [c for c in ctx.dut_frames(dut_id, types=gptp.SYNC, since=since, until=until) if c.domain != 0]
 
 
 def g5_rsync_messages(ctx: Context) -> list:
@@ -936,7 +1304,10 @@ def g5_rsync_messages(ctx: Context) -> list:
         t0 = now_ns()
         time.sleep(5.0)
 
-        rs = _rsync_frames(ctx, dut_id, t0)
+        # the window's Syncs, and their Follow_Ups a moment later: one sent at the window's end is still paired
+        t1 = now_ns()
+        time.sleep(RSYNC_FU_GRACE_S)
+        rs = _rsync_frames(ctx, dut_id, t0, t1)
         fus = {c.msg.hdr.seq: c for c in ctx.dut_frames(dut_id, types=gptp.FOLLOW_UP, since=t0) if c.domain == 1}
         dom0 = ctx.dut_frames(dut_id, types=(gptp.SYNC, gptp.FOLLOW_UP), since=t0, domain=0)
 
@@ -1040,13 +1411,20 @@ CHECKS = [
     ("g1-daemon", g1_daemon),
     ("g2-cadence", g2_cadence),
     ("g2-rate-delay", g2_rate_delay),
+    ("g2-latency", g2_latency),
     ("g2-ascapable", g2_ascapable),
     ("g2-responder", g2_responder),
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),
+    ("g3-sync-info", g3_sync_info),
+    ("g3-slave-silent", g3_slave_silent),
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),
+    ("g3-mean-intervals", g3_mean_intervals),
+    ("g3-header-quality", g3_header_quality),
+    ("g3-gm-timescale", g3_gm_timescale),
     ("g3-path-trace", g3_path_trace),
+    ("g3-path-retain", g3_path_retain),
     ("g4-signaling", g4_signaling),
     ("g5-rsync-messages", g5_rsync_messages),
     ("g5-rsync-error", g5_rsync_error),

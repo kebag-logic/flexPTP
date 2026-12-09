@@ -601,10 +601,13 @@ typedef struct {
     uint8_t timeSource;            ///< its timeSource
     uint16_t pathTraceN;           ///< entries in pathTrace
     uint64_t pathTrace[PTP_GPTP_PATH_TRACE_MAX]; ///< its path trace (wire order)
+    bool pathTlv;                  ///< its last Announce carried a path trace TLV
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce
-    uint32_t syncTmr;              ///< ticks since its last Sync
+    uint32_t syncTmr;              ///< ticks since its last sync information (a Sync and its Follow_Up)
+    uint16_t syncSeq;              ///< the sequenceId of the last Sync, while its Follow_Up is awaited
+    bool syncPending;              ///< a Sync awaits its Follow_Up
     uint32_t listenTmr;            ///< ticks spent in LISTENING
     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none
     uint32_t gmChanges;            ///< grandmaster changes since start
@@ -651,6 +654,8 @@ typedef struct {
     int64_t neighborPropDelayThresh_ns; ///< asCapable needs a link delay at most this
     uint16_t allowedLostResponses;      ///< consecutive unanswered Pdelay_Req tolerated
     bool gmCapable;                     ///< this end station may become grandmaster
+    uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)
+    bool pathRetain;                    ///< a master's Announce without a path trace TLV leaves the path as it was
 
     // ---- current intervals: the profile's, unless a message interval request moved them ----
     int8_t logPdelay;     ///< currentLogPdelayReqInterval
@@ -681,6 +686,8 @@ typedef struct {
 
     struct {
         TimestampI offset;      ///< PPS signal offset
+        int32_t ingressLatency_ns; ///< reference plane to the ingress timestamp point (IEEE 802.1AS-2011 8.4.3)
+        int32_t egressLatency_ns;  ///< egress timestamp point to the reference plane (IEEE 802.1AS-2011 8.4.3)
         uint64_t clockIdentity; ///< clockIdentity calculated from MAC address
     } hwoptions;                ///< Hardware options
 

@@ -59,6 +59,36 @@ void ptp_gptp_set_gm_capable(bool en);
 bool ptp_gptp_get_gm_capable(void);
 
 /**
+ * Set the minorVersionPTP of every message sent: 1, as IEEE 802.1AS-2020 10.6.2.2.3 asks (the default), or 0, for a
+ * profile built on IEEE 802.1AS-2011, where that nibble is reserved and sent as 0 (10.5.1, 11.4.1, Table 10-4),
+ * as Milan v1.2 4.2.6 is. Receivers of either edition ignore it.
+ *
+ * @param minor 0 or 1
+ * @return false, and nothing changed, for another value
+ */
+bool ptp_gptp_set_minor_version(uint8_t minor);
+
+/**
+ * @return the minorVersionPTP sent
+ */
+uint8_t ptp_gptp_get_minor_version(void);
+
+/**
+ * Choose what a SLAVE publishes as its path trace when its master's Announce carries no path trace TLV: by
+ * default nothing, the path being unknown (IEEE 802.1AS-2020 10.3.9.23 NOTE 2, 10.3.11.2.1 d)); on, the path it
+ * published last, as IEEE 802.1AS-2011 10.3.10.2.1 d) copies the pathTrace only from a path trace TLV and so
+ * leaves it as it was without one (Milan v1.2 4.2.6 builds on that edition).
+ *
+ * @param en true to keep the last path
+ */
+void ptp_gptp_set_path_retain(bool en);
+
+/**
+ * @return true if a master's Announce without a path trace TLV leaves the path as it was
+ */
+bool ptp_gptp_get_path_retain(void);
+
+/**
  * Turn reverse sync (reverseSyncEnabled) on or off.
  *
  * @param en true to turn it on
