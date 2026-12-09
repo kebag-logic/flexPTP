@@ -19,6 +19,11 @@
 
 #define PTP_HEARTBEAT_TICKRATE_MS (31)
 
+// ---- messages: an Announce with a path trace of 63 entries (64 + 4 + 8 x 63 octets), so that the 62
+// the BMCA keeps arrive whole and the status block is layout 3 (63 entries; gptp_status.h) ----
+
+#define MAX_PTP_MSG_SIZE (572)
+
 // ---- printing: coloured on a terminal only (flexptpd_print.h) ----
 
 #include <stdio.h>

@@ -314,6 +314,13 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
                 pathN++;
             }
         }
+
+        // a trace longer than we keep is kept as none, never cut: a path with
+        // its last hops missing would be a wrong path (as a pathTrace too long
+        // for its frame is not used, IEEE 802.1AS-2020 10.3.9.23 NOTE 2)
+        if (n > PTP_GPTP_PATH_TRACE_MAX) {
+            pathN = 0;
+        }
     }
 
     // naming us grandmaster without a path through us: stale or looped too

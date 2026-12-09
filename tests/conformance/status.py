@@ -28,8 +28,8 @@ import time
 from typing import Optional
 
 MAGIC = b"FLXPTPD\0"
-LAYOUT = 2
-PATH_MAX = 17                            # PTP_GPTP_STATUS_PATH_MAX
+LAYOUT = 3
+PATH_MAX = 63                            # PTP_GPTP_STATUS_PATH_MAX
 
 # PtpBmcaFsmState
 PORT_STATES = {
@@ -221,7 +221,8 @@ int main(void) {
 
 
 def check_layout(src_dir: str) -> tuple:
-    """(ok, detail): the ctypes mirror against src/flexptp/gptp_status.h."""
+    """(ok, detail): the ctypes mirror against src/flexptp/gptp_status.h, with the Linux daemon's options
+    (linux/flexptp_options.h): the status block is its own, and its message size sets the path trace's room."""
     cc = shutil.which("cc") or shutil.which("gcc")
 
     if cc is None:
@@ -237,7 +238,8 @@ def check_layout(src_dir: str) -> tuple:
         with open(c_file, "w") as f:
             f.write(probe)
 
-        r = subprocess.run([cc, "-I", src_dir, "-o", exe, c_file], capture_output=True, text=True)
+        linux_dir = os.path.join(os.path.dirname(src_dir), "linux")
+        r = subprocess.run([cc, "-I", src_dir, "-I", linux_dir, "-o", exe, c_file], capture_output=True, text=True)
 
         if r.returncode != 0:
             return False, "probe did not compile: " + r.stderr.strip()[:300]

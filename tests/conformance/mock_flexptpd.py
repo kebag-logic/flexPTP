@@ -343,9 +343,11 @@ class Mock:
     # ---- status block ----
 
     def path_trace(self) -> list:
-        """flexptpd's pathTrace: as SLAVE the master's Announce path trace then us, as MASTER us alone."""
+        """flexptpd's pathTrace: as SLAVE the master's Announce path trace then us, none for a trace
+        longer than it keeps; as MASTER us alone."""
         if self.state == stmod.SLAVE and self.foreign is not None and self.foreign[5]:
-            return self.foreign[5][:stmod.PATH_MAX - 1] + [self.me.clock]
+            received = self.foreign[5]
+            return received + [self.me.clock] if len(received) < stmod.PATH_MAX else []
         return [self.me.clock] if self.state == stmod.MASTER else []
 
     def publish(self):

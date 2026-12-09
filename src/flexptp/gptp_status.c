@@ -19,9 +19,6 @@
 
 static PtpGptpStatus sStatus; ///< the snapshot handed out
 
-_Static_assert(PTP_GPTP_STATUS_PATH_MAX == PTP_GPTP_PATH_TRACE_MAX + 1,
-               "pathTrace holds every entry the BMCA keeps, and ours");
-
 #ifdef FLEXPTP_LINUX
 static pthread_mutex_t sStatusLock = PTHREAD_MUTEX_INITIALIZER;
 #define STATUS_LOCK() pthread_mutex_lock(&sStatusLock)

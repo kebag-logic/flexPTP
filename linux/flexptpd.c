@@ -167,6 +167,7 @@ static bool shm_create(void) {
 
     // the header; seq stays even (no write in progress)
     memset(sShm, 0, sizeof(FlexptpdShm));
+    _Static_assert(PTP_GPTP_STATUS_PATH_MAX == 63, "status layout 3 holds 63 path trace entries");
     sShm->layout = PTP_GPTP_STATUS_VERSION;
     sShm->size = sizeof(PtpGptpStatus);
     atomic_store_explicit(&sShm->seq, 0, memory_order_relaxed);
