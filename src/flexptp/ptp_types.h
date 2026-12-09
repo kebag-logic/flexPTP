@@ -665,7 +665,9 @@ typedef struct {
 typedef struct {
     int64_t localNs;   ///< its receipt time on our clock [ns]
     int64_t errorNs;   ///< our time minus the grandmaster's at it [ns]
-    double tuningPpb;  ///< our clock's tuning from it on [ppb]
+    double tuningPpb;  ///< our clock's tuning from appliedNs on [ppb]
+    int64_t appliedNs; ///< local time just before applying this tuning [ns]
+    double previousTuningPpb; ///< tuning between Sync reception and appliedNs [ppb]
 } PtpGptpSyncSample;
 
 /**

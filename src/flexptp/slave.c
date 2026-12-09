@@ -259,13 +259,24 @@ static void ptp_perform_correction() {
     // run controller
     float corr_ppb = PTP_SERVO_RUN(nsI(&d), &saux);
 
+    // The correction takes effect after Follow_Up/servo processing, not at
+    // the hardware RX timestamp of Sync. Keep that interval at the old rate.
+#ifdef PTP_HLT_INTERFACE
+    TimestampU tuningTime = {0};
+    double previousTuningPpb = S.hwclock.tuning_ppb;
+    if (S.gptp.enabled) {
+        PTP_HW_GET_TIME(&tuningTime);
+    }
+#endif
+
     // set clock tuning
     ptp_tune_clock(corr_ppb);
 
 #ifdef PTP_HLT_INTERFACE
     // the grandmaster's rate, should we take over from it (IEEE 802.1AS-2011 10.2.8.2.1 l))
     if (S.gptp.enabled) {
-        ptp_gptp_sync_sample(nsI(&syncSl), nsI(&d), S.hwclock.tuning_ppb);
+        ptp_gptp_sync_sample(nsI(&syncSl), nsI(&d), S.hwclock.tuning_ppb,
+                            (int64_t)nsU(&tuningTime), previousTuningPpb);
     }
 #endif
 

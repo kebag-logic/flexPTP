@@ -276,10 +276,11 @@ const uint8_t *ptp_gptp_find_tlv(const uint8_t *pData, uint32_t size, uint32_t f
 
 /**
  * A Sync the slave followed: its receipt time on our clock, our time error at it (our time minus the grandmaster's)
- * and the tuning our clock runs at from it on. Kept for the frequency and phase change of our time base when we take
- * over as grandmaster.
+ * and both tunings on either side of the later adjustment at appliedNs. Kept for
+ * the frequency and phase change of our time base when we take over as grandmaster.
  */
-void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb);
+void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb,
+                          int64_t appliedNs, double previousTuningPpb);
 
 /**
  * Forget the Syncs followed: the clock was stepped or its servo reset, so they no longer tell its rate.

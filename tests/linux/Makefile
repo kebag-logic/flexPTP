@@ -30,9 +30,16 @@ all: check
 
 check: unit netns
 
-unit: $(O)/test_txts $(O)/test_pdelay_negative
+unit: $(O)/test_txts $(O)/test_pdelay_negative $(O)/test_gmchange
 	$(O)/test_txts
 	$(O)/test_pdelay_negative
+	$(O)/test_gmchange
+
+$(O)/test_gmchange: test_gmchange.c $(wildcard $(TOP)/src/flexptp/*.[ch])
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -ffunction-sections -fdata-sections \
+		-o $@ test_gmchange.c $(TOP)/src/flexptp/timeutils.c \
+		$(TOP)/src/flexptp/format_utils.c -Wl,--gc-sections -lm
 
 $(O)/test_txts: test_txts.c $(TXTS) $(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_txts.h
 	@mkdir -p $(O)

@@ -119,10 +119,24 @@ void ptp_gptp_init(void) {
 
 // ---- our time base as grandmaster ----
 
-void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb) {
+void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb,
+                          int64_t appliedNs, double previousTuningPpb) {
     PtpGptpSyncHistory *h = &S.gptp.syncHist;
 
-    h->s[h->next] = (PtpGptpSyncSample){.localNs = localNs, .errorNs = errorNs, .tuningPpb = tuningPpb};
+    if (appliedNs < localNs) {
+        ptp_gptp_sync_history_clear();
+        return;
+    }
+    if (h->n) {
+        const PtpGptpSyncSample *prev = &h->s[(h->next + PTP_GPTP_SYNC_HISTORY - 1) % PTP_GPTP_SYNC_HISTORY];
+        // A step or a queued Sync from before the preceding adjustment cannot
+        // be integrated with this one-transition-per-interval history.
+        if (localNs <= prev->localNs || localNs < prev->appliedNs) {
+            ptp_gptp_sync_history_clear();
+        }
+    }
+    h->s[h->next] = (PtpGptpSyncSample){.localNs = localNs, .errorNs = errorNs, .tuningPpb = tuningPpb,
+                                       .appliedNs = appliedNs, .previousTuningPpb = previousTuningPpb};
     h->next = (h->next + 1) % PTP_GPTP_SYNC_HISTORY;
 
     if (h->n < PTP_GPTP_SYNC_HISTORY) {
@@ -173,6 +187,10 @@ static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
         if (k > 0) {
             const PtpGptpSyncSample *prev = &h->s[(first + k - 1) % PTP_GPTP_SYNC_HISTORY];
             added += prev->tuningPpb * 1e-9 * (double)(sample->localNs - prev->localNs);
+            // The Sync timestamp predates Follow_Up processing and the servo.
+            // Until the adjustment, the clock still ran at its previous tuning.
+            added -= (prev->tuningPpb - prev->previousTuningPpb) * 1e-9 *
+                     (double)(prev->appliedNs - prev->localNs);
         }
 
         double tSec = (double)(sample->localNs - tLast) * 1e-9; // our time from the last Sync, s (<= 0)
@@ -225,7 +243,7 @@ void ptp_gptp_new_time_base(void) {
 
         own->scaledLastGmFreqChange = (int32_t)((scaled > 2147483647.0)    ? 2147483647.0
                                                 : (scaled < -2147483648.0) ? -2147483648.0
-                                                                           : llround(scaled));
+                                                                           : floor(scaled));
 
         // lastGmPhaseChange, ScaledNs (96 bits, ns x 2^16, two's complement), big-endian: our time minus the
         // grandmaster's at its last Sync
