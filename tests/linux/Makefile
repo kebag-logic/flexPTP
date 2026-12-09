@@ -61,7 +61,7 @@ $(O)/test_servo_transient: test_servo_transient.c $(TOP)/src/flexptp/servo/kalma
 	@mkdir -p $(O)
 	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
 
-$(O)/test_gmchange: test_gmchange.c $(wildcard $(TOP)/src/flexptp/*.[ch])
+$(O)/test_gmchange: test_gmchange.c gmchange_bench.h $(wildcard $(TOP)/src/flexptp/*.[ch])
 	@mkdir -p $(O)
 	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -ffunction-sections -fdata-sections \
 		-o $@ test_gmchange.c $(TOP)/src/flexptp/timeutils.c \
