@@ -30,10 +30,16 @@ all: check
 
 check: unit netns
 
-unit: $(O)/test_txts $(O)/test_pdelay_negative $(O)/test_gmchange
+unit: $(O)/test_txts $(O)/test_pdelay_negative $(O)/test_gmchange $(O)/test_servo_transient
 	$(O)/test_txts
 	$(O)/test_pdelay_negative
 	$(O)/test_gmchange
+
+	$(O)/test_servo_transient
+
+$(O)/test_servo_transient: test_servo_transient.c $(TOP)/src/flexptp/servo/kalman_filter.c $(TOP)/linux/cli/cli.c $(TOP)/linux/flexptpd_print.c
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
 
 $(O)/test_gmchange: test_gmchange.c $(wildcard $(TOP)/src/flexptp/*.[ch])
 	@mkdir -p $(O)

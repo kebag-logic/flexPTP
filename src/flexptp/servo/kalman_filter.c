@@ -31,7 +31,9 @@
 
 #define FAST_TUNING_THRESHOLD (500E-09)
 #define FAST_TUNING_COEFFICIENT (0.2)
-#define CALM_TUNING_COEFFICIENT (0.01)
+// At 8 Sync/s, recover small phase errors in about two seconds as the
+// oscillator frequency changes under load. Keep the acquisition gain separate.
+#define CALM_TUNING_COEFFICIENT (0.06)
 
 // ----------------
 
