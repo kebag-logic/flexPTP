@@ -1335,6 +1335,45 @@ static void step_notify(bool done) {
     }
 }
 
+/* Apply the phase difference measured at Sync ingress to the running PHC. */
+void linux_step_time(int64_t delta_ns) {
+    step_notify(false);
+    if (sw_mode) {
+        pthread_mutex_lock(&vclock_lock);
+        int64_t rt = clock_ns(CLOCK_REALTIME);
+        vclock_v_base = vclock_at_locked(rt) + delta_ns;
+        vclock_rt_base = rt;
+        pthread_mutex_unlock(&vclock_lock);
+    } else {
+        struct timex tx = {0};
+        tx.modes = ADJ_SETOFFSET | ADJ_NANO;
+        tx.time.tv_sec = delta_ns / NS_PER_SEC;
+        tx.time.tv_usec = delta_ns % NS_PER_SEC;
+        if (tx.time.tv_usec < 0) {
+            --tx.time.tv_sec;
+            tx.time.tv_usec += NS_PER_SEC;
+        }
+        if (clock_adjtime(phc_clkid, &tx) < 0) {
+            /* Some drivers implement get/set only. Retain the time elapsed
+             * since Sync when using those interfaces as well. */
+            struct timespec ts;
+            if (clock_gettime(phc_clkid, &ts) == 0) {
+                ts.tv_sec += tx.time.tv_sec;
+                ts.tv_nsec += tx.time.tv_usec;
+                if (ts.tv_nsec >= NS_PER_SEC) {
+                    ++ts.tv_sec;
+                    ts.tv_nsec -= NS_PER_SEC;
+                }
+                if (clock_settime(phc_clkid, &ts) < 0)
+                    MSG("Failed to step the PHC!\n");
+            } else {
+                MSG("Failed to read the PHC for a phase step!\n");
+            }
+        }
+    }
+    step_notify(true);
+}
+
 void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
     step_notify(false);
 

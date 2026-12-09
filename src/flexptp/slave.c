@@ -334,7 +334,17 @@ static void ptp_commence_e2e_correction() {
     TimestampI d;
     subTime(&d, &S.slave.scd.t[T2], &S.slave.scd.t[T1]);
     if (d.sec != 0) {
-        PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
+#ifdef PTP_STEP_CLOCK_NS
+        if (S.gptp.enabled) {
+            // Sync and Follow_Up describe phase at the ingress timestamp.
+            int64_t phase = -nsI(&d) + S.slave.scd.cf[T1] + S.slave.scd.cf[T2]
+                + nsI(&S.network.meanPathDelay) + nsI(&S.hwoptions.offset);
+            PTP_STEP_CLOCK_NS(phase);
+        } else
+#endif
+        {
+            PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
+        }
 
         // this Sync was timestamped on the old timescale: the cycles restart on the new one
         ptp_slave_restart_cycles();
