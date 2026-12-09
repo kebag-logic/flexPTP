@@ -473,6 +473,7 @@ typedef struct {
  */
 typedef struct {
     double filtTimeErr; ///< 0.1Hz lowpass-filtered time error
+    double filtAbsTimeErr; ///< 0.1 Hz lowpass-filtered absolute time error for lock detection
     bool locked;        ///< is the PTP locked to defined limit?
     struct {
         uint32_t rx;    ///< number of incoming messages dropped
@@ -665,7 +666,9 @@ typedef struct {
 typedef struct {
     int64_t localNs;   ///< its receipt time on our clock [ns]
     int64_t errorNs;   ///< our time minus the grandmaster's at it [ns]
-    double tuningPpb;  ///< our clock's tuning from it on [ppb]
+    double tuningPpb;  ///< our clock's tuning from appliedNs on [ppb]
+    int64_t appliedNs; ///< local time just before applying this tuning [ns]
+    double previousTuningPpb; ///< tuning between Sync reception and appliedNs [ppb]
 } PtpGptpSyncSample;
 
 /**

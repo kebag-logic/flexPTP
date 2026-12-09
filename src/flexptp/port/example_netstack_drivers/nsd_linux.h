@@ -102,6 +102,7 @@ void linux_nsd_set_step_hook(LinuxStepHook hook);
  * @param nanoseconds nanoseconds part
  */
 void linux_set_time(uint32_t seconds, uint32_t nanoseconds);
+void linux_step_time(int64_t delta_ns);
 
 /**
  * Adjust the PHC.

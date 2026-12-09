@@ -259,13 +259,24 @@ static void ptp_perform_correction() {
     // run controller
     float corr_ppb = PTP_SERVO_RUN(nsI(&d), &saux);
 
+    // The correction takes effect after Follow_Up/servo processing, not at
+    // the hardware RX timestamp of Sync. Keep that interval at the old rate.
+#ifdef PTP_HLT_INTERFACE
+    TimestampU tuningTime = {0};
+    double previousTuningPpb = S.hwclock.tuning_ppb;
+    if (S.gptp.enabled) {
+        PTP_HW_GET_TIME(&tuningTime);
+    }
+#endif
+
     // set clock tuning
     ptp_tune_clock(corr_ppb);
 
 #ifdef PTP_HLT_INTERFACE
     // the grandmaster's rate, should we take over from it (IEEE 802.1AS-2011 10.2.8.2.1 l))
     if (S.gptp.enabled) {
-        ptp_gptp_sync_sample(nsI(&syncSl), nsI(&d), S.hwclock.tuning_ppb);
+        ptp_gptp_sync_sample(nsI(&syncSl), nsI(&d), S.hwclock.tuning_ppb,
+                            (int64_t)nsU(&tuningTime), previousTuningPpb);
     }
 #endif
 
@@ -323,7 +334,17 @@ static void ptp_commence_e2e_correction() {
     TimestampI d;
     subTime(&d, &S.slave.scd.t[T2], &S.slave.scd.t[T1]);
     if (d.sec != 0) {
-        PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
+#ifdef PTP_STEP_CLOCK_NS
+        if (S.gptp.enabled) {
+            // Sync and Follow_Up describe phase at the ingress timestamp.
+            int64_t phase = -nsI(&d) + S.slave.scd.cf[T1] + S.slave.scd.cf[T2]
+                + nsI(&S.network.meanPathDelay) + nsI(&S.hwoptions.offset);
+            PTP_STEP_CLOCK_NS(phase);
+        } else
+#endif
+        {
+            PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
+        }
 
         // this Sync was timestamped on the old timescale: the cycles restart on the new one
         ptp_slave_restart_cycles();

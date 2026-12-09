@@ -30,9 +30,42 @@ all: check
 
 check: unit netns
 
-unit: $(O)/test_txts $(O)/test_pdelay_negative
+unit: $(O)/test_txts $(O)/test_pdelay_negative $(O)/test_gmchange $(O)/test_servo_transient $(O)/test_servo_boot $(O)/test_lock_phase $(O)/test_lock_gm_change
 	$(O)/test_txts
 	$(O)/test_pdelay_negative
+	$(O)/test_gmchange
+
+	$(O)/test_servo_transient
+
+	$(O)/test_servo_boot
+
+	$(O)/test_lock_phase
+
+	$(O)/test_lock_gm_change
+
+$(O)/test_lock_gm_change: test_lock_gm_change.c $(TOP)/src/flexptp/stats.c $(wildcard $(TOP)/src/flexptp/*.[ch])
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -ffunction-sections -fdata-sections \
+		-o $@ test_lock_gm_change.c $(TOP)/src/flexptp/stats.c \
+		$(TOP)/src/flexptp/format_utils.c -Wl,--gc-sections -lm
+
+$(O)/test_lock_phase: test_lock_phase.c $(TOP)/src/flexptp/stats.c $(TOP)/linux/flexptpd_print.c
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
+
+$(O)/test_servo_boot: test_servo_boot.c $(TOP)/src/flexptp/servo/kalman_filter.c $(TOP)/linux/cli/cli.c $(TOP)/linux/flexptpd_print.c
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
+
+$(O)/test_servo_transient: test_servo_transient.c $(TOP)/src/flexptp/servo/kalman_filter.c $(TOP)/linux/cli/cli.c $(TOP)/linux/flexptpd_print.c
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
+
+$(O)/test_gmchange: test_gmchange.c $(wildcard $(TOP)/src/flexptp/*.[ch])
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -ffunction-sections -fdata-sections \
+		-o $@ test_gmchange.c $(TOP)/src/flexptp/timeutils.c \
+		$(TOP)/src/flexptp/format_utils.c -Wl,--gc-sections -lm
 
 $(O)/test_txts: test_txts.c $(TXTS) $(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_txts.h
 	@mkdir -p $(O)
