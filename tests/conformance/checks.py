@@ -803,6 +803,41 @@ def g3_path_trace(ctx: Context) -> list:
     return out
 
 
+MEAN_TOL = 0.001                 # a mean message interval: +/-0.1 %, against the exact value
+
+
+def mean_interval(caps: list) -> float:
+    """The mean interval of a run of captures: the first to the last over their count, so only the two ends'
+    capture jitter enters it."""
+    return (caps[-1].ts - caps[0].ts) / 1e9 / (len(caps) - 1) if len(caps) > 1 else float("nan")
+
+
+def g3_mean_intervals(ctx: Context) -> list:
+    """G3.7 as grandmaster, the mean interval of Sync, Announce and Pdelay_Req over 10 s is the exact log
+    interval: 125 ms (-3), 1 s (0) and 1 s (0), within 0.1 % (IEEE 802.1AS-2020 10.7.2.1 and 11.5.2.1, a
+    mean interval; 11.5.2.3, 10.7.2.2 and 11.5.2.2 the defaults; Milan v1.2 4.2.6.2.2)."""
+    ctx.responder()
+    dut = ctx.dut()
+
+    if wait_master(dut) is None:
+        return [("G3.7", False, "never MASTER alone: %r" % dut.status())]
+
+    dut_id = dut.identity()
+    t0 = now_ns()
+    time.sleep(10.0)
+    out = []
+
+    for name, label, kind, nominal in (("G3.7a", "Sync", gptp.SYNC, 0.125), ("G3.7b", "Announce", gptp.ANNOUNCE, 1.0),
+                                       ("G3.7c", "Pdelay_Req", gptp.PDELAY_REQ, 1.0)):
+        caps = ctx.dut_frames(dut_id, types=kind, since=t0, domain=0)
+        mean = mean_interval(caps)
+        ok = len(caps) >= 9 and abs(mean - nominal) <= MEAN_TOL * nominal
+        out.append((name, ok, "%s: mean %.6f s over %d intervals, nominal %.3f s (%+.3f %%)" % (
+            label, mean, max(len(caps) - 1, 0), nominal, (mean / nominal - 1) * 100)))
+
+    return out
+
+
 def _rates(ctx: Context, dut_id: bytes, seconds: float) -> dict:
     t0 = now_ns()
     time.sleep(seconds)
@@ -1046,6 +1081,7 @@ CHECKS = [
     ("g3-timeouts", g3_timeouts),
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),
+    ("g3-mean-intervals", g3_mean_intervals),
     ("g3-path-trace", g3_path_trace),
     ("g4-signaling", g4_signaling),
     ("g5-rsync-messages", g5_rsync_messages),

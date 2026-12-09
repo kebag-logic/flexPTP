@@ -584,7 +584,7 @@ void ptp_slave_enable() {
     S.slave.enabled = true;
 
     if (S.profile.logDelayReqPeriod != PTP_LOGPER_SYNCMATCHED) {
-        S.slave.delReqTickPeriod = ptp_logi2ms(S.profile.logDelayReqPeriod) / PTP_HEARTBEAT_TICKRATE_MS;
+        S.slave.delReqTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms(S.profile.logDelayReqPeriod));
     }
 }
 

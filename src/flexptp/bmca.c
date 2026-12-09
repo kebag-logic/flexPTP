@@ -99,7 +99,7 @@ void ptp_bmca_tick() {
         }
     } break;
     case PTP_BMCA_LISTENING: {
-        if (sd > (PTP_BMCA_LISTENING_TIMEOUT_MS / PTP_HEARTBEAT_TICKRATE_MS)) { // if the LISTENING state residence time has expired...
+        if (sd > FLEXPTP_MS_IN_TICKS(PTP_BMCA_LISTENING_TIMEOUT_MS)) { // if the LISTENING state residence time has expired...
             if (master_mode_enabled && (bmCI == ourCI)) {                       // if it's us who takes the MASTER role...
                 state = PTP_BMCA_PRE_MASTER;
             } else {                                                              // if we should follow a remote master
@@ -110,7 +110,7 @@ void ptp_bmca_tick() {
         }
     } break;
     case PTP_BMCA_PRE_MASTER: {
-        if (sd > (PTP_MASTER_QUALIFICATION_TIMEOUT * ptp_logi2ms(S.profile.logAnnouncePeriod) / PTP_HEARTBEAT_TICKRATE_MS)) {
+        if (sd > FLEXPTP_MS_IN_TICKS(PTP_MASTER_QUALIFICATION_TIMEOUT * ptp_logi2ms(S.profile.logAnnouncePeriod))) {
             state = PTP_BMCA_MASTER;
         }
     } break;
@@ -118,7 +118,7 @@ void ptp_bmca_tick() {
         state = PTP_BMCA_SLAVE;
     } break;
     case PTP_BMCA_SLAVE: {
-        if (S.bmca.masterTOCntr++ > (PTP_ANNOUNCE_RECEIPT_TIMEOUT * S.bmca.masterAnnPer_ms / PTP_HEARTBEAT_TICKRATE_MS)) { // if a master dropout is detected
+        if (S.bmca.masterTOCntr++ > FLEXPTP_MS_IN_TICKS(PTP_ANNOUNCE_RECEIPT_TIMEOUT * S.bmca.masterAnnPer_ms)) { // if a master dropout is detected
             if (master_mode_enabled) {
                 S.bmca.masterProps = S.capabilities; // let's assume we are the best MASTER for this time
             } else {

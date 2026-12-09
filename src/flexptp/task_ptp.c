@@ -157,10 +157,10 @@ static PtpMsgBufBlock sRawTxMsgBufPool[TX_PACKET_FIFO_LENGTH];
 // clang-format off
 
 /**
- * Provide the flexPTP with periodic ticks of PTP_HEARTBEAT_TICKRATE_MS intervals.
+ * Provide the flexPTP with periodic ticks of PTP_HEARTBEAT_TICK_US intervals.
  * This function is only exposed if operating in FLEXPTP_OSLESS mode!
  * 
- * Call this function at PTP_HEARTBEAT_TICKRATE_MS intervals if operating in FLEXPTP_OSLESS
+ * Call this function at PTP_HEARTBEAT_TICK_US intervals if operating in FLEXPTP_OSLESS
  * mode, otherwise flexPTP manages it.
  */
 #ifndef FLEXPTP_OSLESS
@@ -239,7 +239,7 @@ void ptp_start_heartbeat_tmr() {
 #elif defined(FLEXPTP_LINUX)
     struct itimerspec its = {
         .it_interval = {
-            .tv_sec = PTP_HEARTBEAT_TICKRATE_MS / 1000, .tv_nsec = (PTP_HEARTBEAT_TICKRATE_MS % 1000) * 1000000},
+            .tv_sec = PTP_HEARTBEAT_TICK_US / 1000000, .tv_nsec = (PTP_HEARTBEAT_TICK_US % 1000000) * 1000},
         .it_value = {.tv_sec = 1, .tv_nsec = 0} // just some non-zero value
     };
     timer_settime(sHeartBeatTmr, 0, &its, NULL);
@@ -287,8 +287,7 @@ bool ptp_aux_timer_set(uint32_t period_us) {
     if (period_us == 0) {
         sAuxPeriodTicks = 0;
     } else {
-        uint32_t period_ms = (period_us + 500) / 1000;
-        uint32_t ticks = (period_ms + PTP_HEARTBEAT_TICKRATE_MS / 2) / PTP_HEARTBEAT_TICKRATE_MS;
+        uint32_t ticks = (period_us + PTP_HEARTBEAT_TICK_US / 2) / PTP_HEARTBEAT_TICK_US;
         sAuxPeriodTicks = MAX(ticks, 1);
     }
 

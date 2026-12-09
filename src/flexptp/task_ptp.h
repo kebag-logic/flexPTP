@@ -116,10 +116,10 @@ bool ptp_event_enqueue(const PtpCoreEvent * event);
 
 #ifdef FLEXPTP_OSLESS
 /**
- * Provide the flexPTP with periodic ticks of PTP_HEARTBEAT_TICKRATE_MS intervals.
+ * Provide the flexPTP with periodic ticks of PTP_HEARTBEAT_TICK_US intervals.
  * This function is only exposed if operating in FLEXPTP_OSLESS mode!
  * 
- * Call this function at PTP_HEARTBEAT_TICKRATE_MS intervals if operating in FLEXPTP_OSLESS
+ * Call this function at PTP_HEARTBEAT_TICK_US intervals if operating in FLEXPTP_OSLESS
  * mode, otherwise flexPTP manages it.
  */
 void ptp_heartbeat_tmr_cb();

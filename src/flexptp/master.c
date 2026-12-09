@@ -450,9 +450,9 @@ void ptp_master_update_intervals() {
         return;
     }
 
-    S.master.syncTickPeriod = ptp_logi2ms(S.profile.logSyncPeriod) / PTP_HEARTBEAT_TICKRATE_MS;
-    S.master.announceTickPeriod = ptp_logi2ms(S.profile.logAnnouncePeriod) / PTP_HEARTBEAT_TICKRATE_MS;
-    S.master.pdelayReqTickPeriod = ptp_logi2ms((S.profile.logDelayReqPeriod == PTP_LOGPER_SYNCMATCHED) ? S.profile.logSyncPeriod : S.profile.logDelayReqPeriod) / PTP_HEARTBEAT_TICKRATE_MS;
+    S.master.syncTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms(S.profile.logSyncPeriod));
+    S.master.announceTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms(S.profile.logAnnouncePeriod));
+    S.master.pdelayReqTickPeriod = FLEXPTP_MS_IN_TICKS(ptp_logi2ms((S.profile.logDelayReqPeriod == PTP_LOGPER_SYNCMATCHED) ? S.profile.logSyncPeriod : S.profile.logDelayReqPeriod));
 }
 
 void ptp_master_enable() {

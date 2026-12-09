@@ -55,7 +55,7 @@ uint32_t ptp_gptp_log_to_us(int8_t logInterval) {
 
 uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
     uint32_t us = ptp_gptp_log_to_us(logInterval);
-    uint32_t tick_us = PTP_HEARTBEAT_TICKRATE_MS * 1000;
+    uint32_t tick_us = PTP_HEARTBEAT_TICK_US;
 
     uint32_t ticks = (us + tick_us / 2) / tick_us;
 
