@@ -686,6 +686,18 @@ typedef struct {
     PtpGptpRsyncState rsync;    ///< reverse sync
 } PtpGptpState;
 
+#define PTP_LINK_SPEED_LATENCIES (4) ///< link speeds that may have latencies of their own
+
+/**
+ * @brief The latencies between the timestamp measurement plane and the reference plane (IEEE 802.1AS-2011 8.4.3),
+ * for one link speed or for any.
+ */
+typedef struct {
+    uint32_t speed_mbps; ///< the link speed in Mb/s they hold at, 0: any
+    int32_t ingress_ns;  ///< reference plane to the ingress timestamp point
+    int32_t egress_ns;   ///< egress timestamp point to the reference plane
+} PtpLinkLatency;
+
 /**
  * @brief Giant PTP core state object.
  */
@@ -697,8 +709,11 @@ typedef struct {
 
     struct {
         TimestampI offset;      ///< PPS signal offset
-        int32_t ingressLatency_ns; ///< reference plane to the ingress timestamp point (IEEE 802.1AS-2011 8.4.3)
-        int32_t egressLatency_ns;  ///< egress timestamp point to the reference plane (IEEE 802.1AS-2011 8.4.3)
+        int32_t ingressLatency_ns; ///< in use: reference plane to the ingress timestamp point (IEEE 802.1AS-2011 8.4.3)
+        int32_t egressLatency_ns;  ///< in use: egress timestamp point to the reference plane (IEEE 802.1AS-2011 8.4.3)
+        PtpLinkLatency latency;    ///< set for any link speed without its own
+        PtpLinkLatency speedLatency[PTP_LINK_SPEED_LATENCIES]; ///< set for one link speed each; speed_mbps 0: unused
+        uint32_t linkSpeed_mbps;   ///< the link's speed when it last came up, 0: not known
         uint64_t clockIdentity; ///< clockIdentity calculated from MAC address
     } hwoptions;                ///< Hardware options
 

@@ -44,13 +44,27 @@ static CMD_FUNCTION(CB_offset) {
 static CMD_FUNCTION(CB_latency) {
     if (argc == 2) {
         ptp_set_latency(atoi(ppArgs[0]), atoi(ppArgs[1]));
+    } else if (argc == 3) {
+        int speed = atoi(ppArgs[2]);
+        if ((speed <= 0) || !ptp_set_speed_latency((uint32_t)speed, atoi(ppArgs[0]), atoi(ppArgs[1]))) {
+            return -1;
+        }
     } else if (argc != 0) {
         return -1;
     }
 
+    PtpLinkLatency l;
+    for (uint32_t i = 0; ptp_get_set_latency(i, &l); i++) {
+        if (l.speed_mbps == 0) {
+            MSG("> ingressLatency %" PRId32 " ns, egressLatency %" PRId32 " ns", l.ingress_ns, l.egress_ns);
+        } else {
+            MSG(", at %" PRIu32 " Mb/s %" PRId32 " ns and %" PRId32 " ns", l.speed_mbps, l.ingress_ns, l.egress_ns);
+        }
+    }
+
     int32_t ingress, egress;
-    ptp_get_latency(&ingress, &egress);
-    MSG("> ingressLatency %d ns, egressLatency %d ns\n", ingress, egress);
+    uint32_t speed = ptp_get_latency(&ingress, &egress);
+    MSG("; in use at %" PRIu32 " Mb/s: %" PRId32 " ns and %" PRId32 " ns\n", speed, ingress, egress);
     return 0;
 }
 
@@ -518,7 +532,7 @@ void ptp_register_cli_commands() {
 #ifdef CLI_REG_CMD
     sCmds[CMD_RESET] = CLI_REG_CMD("ptp reset \t\t\tReset PTP subsystem", 2, 0, CB_reset);
     sCmds[CMD_OFFSET] = CLI_REG_CMD("ptp servo offset [offset_ns] \t\t\tSet or query clock offset", 3, 0, CB_offset);
-    sCmds[CMD_LATENCY] = CLI_REG_CMD("ptp latency [<ingress_ns> <egress_ns>] \t\t\tSet or query the timestamps' latencies to the reference plane", 2, 0, CB_latency);
+    sCmds[CMD_LATENCY] = CLI_REG_CMD("ptp latency [<ingress_ns> <egress_ns> [<link_mbps>]] \t\t\tSet or query the timestamps' latencies to the reference plane, at any or at one link speed", 2, 0, CB_latency);
     sCmds[CMD_LOG] = CLI_REG_CMD("ptp log {def|corr|ts|info|locked|bmca|logid} {on|off} \t\t\tTurn on or off logging", 2, 2, CB_log);
     sCmds[CMD_TIME] = CLI_REG_CMD("time [ns] \t\t\tPrint time", 1, 0, CB_time);
     sCmds[CMD_MASTER] = CLI_REG_CMD("ptp master [[un]prefer] [clockid] \t\t\tMaster clock settings", 2, 0, CB_master);

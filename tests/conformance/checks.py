@@ -9,7 +9,11 @@ timestamps in a network namespace jitter by tens of microseconds, so the
 time checks are loose here and tight on the bench (G3.5, G5.4).
 """
 
+import ctypes
+import fcntl
+import socket
 import statistics
+import struct
 import subprocess
 import threading
 import time
@@ -395,6 +399,69 @@ def g2_latency(ctx: Context) -> list:
         ok = abs(d_mld + LATENCY_NS / 2) <= LATENCY_TOL_NS and abs(d_err - sign * LATENCY_NS / 2) <= LATENCY_TOL_NS
         out.append((name, ok, "meanLinkDelay %+d ns (expected %+d), clock error %+d ns (expected %+d), against %d ns and %d ns" % (
             d_mld, -LATENCY_NS // 2, d_err, sign * LATENCY_NS // 2, mld0, err0)))
+
+    return out
+
+
+SIOCETHTOOL = 0x8946
+ETHTOOL_GSET = 0x00000001
+
+
+def link_speed_mbps(iface: str) -> int:
+    """The link speed in Mb/s an interface's driver reports (ETHTOOL_GSET: speed and speed_hi of struct
+    ethtool_cmd), 0 for none."""
+    cmd = ctypes.create_string_buffer(struct.pack("I", ETHTOOL_GSET), 44)
+    ifr = struct.pack("16sP", iface.encode(), ctypes.addressof(cmd))
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        fcntl.ioctl(s.fileno(), SIOCETHTOOL, ifr)
+
+    speed = struct.unpack_from("H", cmd.raw, 12)[0] | (struct.unpack_from("H", cmd.raw, 28)[0] << 16)
+    return 0 if speed == 0xFFFFFFFF else speed
+
+
+def g2_latency_speed(ctx: Context) -> list:
+    """G2.5c-e the reference-plane latencies of one link speed (IEEE 802.1AS-2011 8.4.3: a PHY's latencies differ
+    from one speed to another), "ptp latency INGRESS EGRESS MBPS", used while the link is up at that speed, as the
+    DUT's driver reports it; against the same DUT without latencies (G2.5):
+    c: ingress 40 us at the link's own speed: meanLinkDelay 20 us less, the clock 20 us ahead, as G2.5a;
+    d: ingress 40 us at another speed: as without;
+    e: ingress 40 us at any speed and 0 at the link's own: as without."""
+    speed = link_speed_mbps(ctx.dut_if)
+    if speed == 0:
+        return [("G2.5c-e", False, "%s reports no link speed" % ctx.dut_if)]
+
+    other = 100 if speed != 100 else 1000
+    ctx.responder()
+    gm = ctx.gm()
+    seen = {}
+
+    for name, config in (("base", []),
+                         ("G2.5c", ["ptp latency 0 0", "ptp latency %d 0 %d" % (LATENCY_NS, speed)]),
+                         ("G2.5d", ["ptp latency %d 0 %d" % (LATENCY_NS, other)]),
+                         ("G2.5e", ["ptp latency %d 0" % LATENCY_NS, "ptp latency 0 0 %d" % speed])):
+        dut = ctx.dut(config, offset_ns=0, drift_ppb=0)
+        seen[name] = _settled(dut, gm.identity)
+        dut.stop()
+
+    if seen["base"] is None:
+        return [("G2.5c-e", False, "never a settled slave without latencies")]
+
+    mld0, err0 = seen["base"]
+    out = []
+
+    for name, what, shift in (("G2.5c", "ingress 40 us at %d Mb/s, the link's" % speed, LATENCY_NS // 2),
+                              ("G2.5d", "ingress 40 us at %d Mb/s, the link at %d" % (other, speed), 0),
+                              ("G2.5e", "ingress 40 us at any speed, 0 at %d Mb/s, the link's" % speed, 0)):
+        if seen[name] is None:
+            out.append((name, False, "%s: never a settled slave" % what))
+            continue
+
+        d_mld = seen[name][0] - mld0
+        d_err = seen[name][1] - err0
+        ok = abs(d_mld + shift) <= LATENCY_TOL_NS and abs(d_err - shift) <= LATENCY_TOL_NS
+        out.append((name, ok, "%s: meanLinkDelay %+d ns (expected %+d), clock error %+d ns (expected %+d), against %d ns and %d ns" % (
+            what, d_mld, -shift, d_err, shift, mld0, err0)))
 
     return out
 
@@ -1542,6 +1609,7 @@ CHECKS = [
     ("g2-cadence", g2_cadence),
     ("g2-rate-delay", g2_rate_delay),
     ("g2-latency", g2_latency),
+    ("g2-latency-speed", g2_latency_speed),
     ("g2-ascapable", g2_ascapable),
     ("g2-cease", g2_cease),
     ("g2-responder", g2_responder),

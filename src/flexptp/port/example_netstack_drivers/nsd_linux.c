@@ -221,7 +221,44 @@ int64_t linux_nsd_vclock_error_ns(void) {
 // ---- link state ----
 
 /**
- * Hand a link state to the core: always when forced, otherwise only a change.
+ * The link's speed in Mb/s as its driver reports it (ETHTOOL_GLINKSETTINGS), 0 if it reports none.
+ */
+static uint32_t query_link_speed(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return 0;
+    }
+
+    // a first request with no link mode words returns the kernel's number of them, negated; the second asks with it
+    struct {
+        struct ethtool_link_settings base;
+        uint32_t masks[3 * 127];
+    } req;
+    memset(&req, 0, sizeof(req));
+    req.base.cmd = ETHTOOL_GLINKSETTINGS;
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    set_ifr_name(&ifr);
+    ifr.ifr_data = (void *)&req;
+
+    uint32_t speed = 0;
+    if ((ioctl(fd, SIOCETHTOOL, &ifr) == 0) && (req.base.link_mode_masks_nwords < 0)) {
+        req.base.cmd = ETHTOOL_GLINKSETTINGS;
+        req.base.link_mode_masks_nwords = (int8_t)-req.base.link_mode_masks_nwords;
+
+        if ((ioctl(fd, SIOCETHTOOL, &ifr) == 0) && (req.base.speed != (uint32_t)SPEED_UNKNOWN)) {
+            speed = req.base.speed;
+        }
+    }
+
+    close(fd);
+
+    return speed;
+}
+
+/**
+ * Hand a link state to the core, with the speed of a link up: always when forced, otherwise only a change.
  */
 static void report_link_state(bool up, bool force) {
     pthread_mutex_lock(&link_lock);
@@ -232,9 +269,17 @@ static void report_link_state(bool up, bool force) {
 
     pthread_mutex_unlock(&link_lock);
 
-    if (changed) {
-        MSG("Link on %s is %s\n", if_name, up ? "up" : "down");
-        ptp_nsd_link_state_changed(up);
+    if (!changed) {
+        return;
+    }
+
+    if (up) {
+        uint32_t speed = query_link_speed();
+        MSG("Link on %s is up, %" PRIu32 " Mb/s\n", if_name, speed);
+        ptp_nsd_link_changed(true, speed);
+    } else {
+        MSG("Link on %s is down\n", if_name);
+        ptp_nsd_link_changed(false, 0);
     }
 }
 
