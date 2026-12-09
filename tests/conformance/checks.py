@@ -838,6 +838,111 @@ def g3_mean_intervals(ctx: Context) -> list:
     return out
 
 
+GM_TIMESCALE_GAP_NS = 553_341_804_942    # as a board met it: its next grandmaster 553 s from the last one's timescale
+GM_SMALL_STEP_NS = 500_000_000          # a step the coarse correction handles alone: over 20 ms, under 1 s
+SKEW_SANE_PPB = 1_000_000.0             # two clocks within +/-100 ppm each (IEEE 802.1AS-2011 B.1.1), with margin
+LOCK_WITHIN_S = 30.0                    # the coarse correction and the servo's settling
+LOCKED_TE_NS = 1_000_000                # a time error this small, once settled
+SETTLE_MIN_S = 8.0                      # the earliest a lock counts: the coarse correction takes about 1 s
+
+
+def _wait_locked(dut: Dut):
+    """The first status, from SETTLE_MIN_S on, of a SLAVE that reports itself locked with a time error under 1 ms and a
+    tuning within +/-1000 ppm; None after LOCK_WITHIN_S."""
+    time.sleep(SETTLE_MIN_S)
+    return dut.wait_status(lambda s: s.portState == SLAVE and s.locked and abs(s.timeError_ns) < LOCKED_TE_NS
+                           and abs(s.tuning_ppb) < SKEW_SANE_PPB, LOCK_WITHIN_S - SETTLE_MIN_S)
+
+
+def _skews(log_path: str) -> list:
+    """The coarse correction's skew compensations the DUT logged, in ppb."""
+    out = []
+
+    with open(log_path, errors="replace") as f:
+        for line in f:
+            if "Skew compensation:" in line:
+                out.append(float(line.rsplit(":", 1)[1].split()[0]))
+
+    return out
+
+
+def g3_gm_timescale(ctx: Context) -> list:
+    """G3.9 a new grandmaster on another timescale: the DUT, a slave of grandmaster A, loses it and becomes master,
+    then takes grandmaster B, whose time is 553 s from A's. The coarse correction's first skew estimate must not span
+    the two grandmasters (a period of A's Sync to B's), and no estimate may leave the clock's tuning beyond what two
+    clocks within +/-100 ppm can need (IEEE 802.1AS-2011 B.1.1).
+    a: every skew compensation logged within +/-1000 ppm (none is needed where the clock is stepped to B's time);
+    b: SLAVE to B and locked, its time error under 1 ms and its tuning within +/-1000 ppm, within 30 s;
+    c: then B steps its own time by 553 s: the same, from the skew compensations after the step;
+    d: then by 0.5 s, which only the coarse correction handles: the same."""
+    ctx.responder()
+    a = ctx.gm()
+    dut = ctx.dut()
+
+    if wait_slave_to(dut, a.identity) is None:
+        return [("G3.9", False, "never SLAVE to grandmaster A: %r" % dut.status())]
+
+    time.sleep(6.0)
+    a.send_sync = False
+    a.send_announce = False
+
+    if wait_master(dut) is None:
+        return [("G3.9", False, "never MASTER once A went silent: %r" % dut.status())]
+
+    time.sleep(2.0)
+    b_id = bytes.fromhex("0447070000000b0b")
+    b = ctx.gm(identity=b_id, time_offset_ns=GM_TIMESCALE_GAP_NS)
+
+    if wait_slave_to(dut, b.identity) is None:
+        return [("G3.9", False, "never SLAVE to grandmaster B: %r" % dut.status())]
+
+    st = _wait_locked(dut)
+    skews = _skews(dut.log_path)
+    bad = [x for x in skews if abs(x) > SKEW_SANE_PPB]
+    out = [("G3.9a", not bad, "%d skew compensation(s) logged: %s" % (
+        len(skews), ", ".join("%.0f" % x for x in skews[:8]) or "none"))]
+    last = dut.status()
+    out.append(("G3.9b", st is not None, "after B came: %s; last: timeError %d ns, tuning %.0f ppb, %s" % (
+        "locked" if st is not None else "not locked within %.0f s" % LOCK_WITHIN_S,
+        last.timeError_ns, last.tuning_ppb, last.state_name)))
+
+    if st is None:
+        return out
+
+    # c: the same grandmaster steps its time by as much: the first skew estimate must not span the step either
+    n0 = len(skews)
+    b.time_offset_ns += GM_TIMESCALE_GAP_NS
+    st = _wait_locked(dut)
+    after = _skews(dut.log_path)[n0:]
+    bad = [x for x in after if abs(x) > SKEW_SANE_PPB]
+    last = dut.status()
+    out.append(("G3.9c", not bad and st is not None,
+                "B stepped its time %d s: %d skew compensation(s): %s; %s; last: timeError %d ns, tuning %.0f ppb" % (
+                    GM_TIMESCALE_GAP_NS // 1_000_000_000, len(after), ", ".join("%.0f" % x for x in after[:8]) or "none",
+                    "locked again" if st is not None else "not locked again within %.0f s" % LOCK_WITHIN_S,
+                    last.timeError_ns, last.tuning_ppb)))
+
+    if st is None:
+        return out
+
+    # d: a step under a second, past the coarse threshold (20 ms): its first skew estimate must start after it
+    n0 = len(_skews(dut.log_path))
+    b.time_offset_ns += GM_SMALL_STEP_NS
+    st = _wait_locked(dut)
+    after = _skews(dut.log_path)[n0:]
+    bad = [x for x in after if abs(x) > SKEW_SANE_PPB]
+    last = dut.status()
+    out.append(("G3.9d", bool(after) and not bad and st is not None,
+                "B stepped its time 0.5 s: %d skew compensation(s): %s; %s; last: timeError %d ns, tuning %.0f ppb" % (
+                    len(after), ", ".join("%.0f" % x for x in after[:8]) or "none",
+                    "locked again" if st is not None else "not locked again within %.0f s" % LOCK_WITHIN_S,
+                    last.timeError_ns, last.tuning_ppb)))
+
+    b.send_sync = False
+    b.send_announce = False
+    return out
+
+
 def _header_octets(caps: list) -> dict:
     """The second header octet (minorVersionPTP, versionPTP) of each message type among the captures."""
     seen = {}
@@ -1146,6 +1251,7 @@ CHECKS = [
     ("g3-grandmaster", g3_grandmaster),
     ("g3-mean-intervals", g3_mean_intervals),
     ("g3-header-quality", g3_header_quality),
+    ("g3-gm-timescale", g3_gm_timescale),
     ("g3-path-trace", g3_path_trace),
     ("g4-signaling", g4_signaling),
     ("g5-rsync-messages", g5_rsync_messages),
