@@ -5,6 +5,9 @@
 
 #include "gptp.h"
 
+#include <inttypes.h>
+#include <math.h>
+
 #include <string.h>
 
 #include "common.h"
@@ -74,8 +77,15 @@ void ptp_gptp_set_port_state(PtpBmcaFsmState state) {
     // message received after it can make it a SlavePort again (IEEE 802.1AS-2011 10.3.12 Figure 10-15: TRANSMIT_ANNOUNCE
     // on newInfo of a MasterPort, not only at announceSendTime). The core's handling of the MASTER event takes it, also
     // when the port has already turned SlavePort again by then.
+    // A grandmaster we followed went away and we provide the time now: our time base changed.
     if ((S.bmca.state == PTP_BMCA_SLAVE) && (state == PTP_BMCA_MASTER)) {
         S.gptp.announceAtOnce = true;
+        ptp_gptp_new_time_base();
+    }
+
+    // a slave's Syncs tell the rate of the grandmaster it follows now, not of one before
+    if ((state == PTP_BMCA_SLAVE) && (S.bmca.state != PTP_BMCA_SLAVE)) {
+        ptp_gptp_sync_history_clear();
     }
 
     S.bmca.stateDuration = 0;
@@ -106,6 +116,119 @@ void ptp_gptp_init(void) {
     memset(&S.gptp.rsync, 0, sizeof(S.gptp.rsync));
     S.gptp.rsync.domain = PTP_GPTP_RSYNC_DOMAIN;
     S.gptp.rsync.ratePct = PTP_GPTP_RSYNC_RATE_PCT;
+}
+
+// ---- our time base as grandmaster ----
+
+void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb) {
+    PtpGptpSyncHistory *h = &S.gptp.syncHist;
+
+    h->s[h->next] = (PtpGptpSyncSample){.localNs = localNs, .errorNs = errorNs, .tuningPpb = tuningPpb};
+    h->next = (h->next + 1) % PTP_GPTP_SYNC_HISTORY;
+
+    if (h->n < PTP_GPTP_SYNC_HISTORY) {
+        h->n++;
+    }
+}
+
+void ptp_gptp_sync_history_clear(void) {
+    S.gptp.syncHist.n = 0;
+    S.gptp.syncHist.next = 0;
+}
+
+#define PTP_GPTP_HISTORY_MIN_NS (1000000000LL) ///< the shortest span of Syncs that tells a rate: 1 s
+#define TWO_POW_41 (2199023255552.0)           ///< scaledLastGmFreqChange's scale (IEEE 802.1AS-2011 11.4.4.3.9)
+
+/**
+ * The grandmaster's frequency against our oscillator, in ppb, from the Syncs followed. At each Sync k the
+ * grandmaster's time less our oscillator's, up to a constant, is y_k = (what the tuning added to our time since the
+ * first Sync) - (our time error at k), as the time error is our time less the grandmaster's; the slope of y over our
+ * time is the grandmaster's frequency against our oscillator. A least-squares line through all the Syncs, so the
+ * timestamps' jitter enters little.
+ */
+static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
+    const PtpGptpSyncHistory *h = &S.gptp.syncHist;
+
+    if (h->n < 3) {
+        return false;
+    }
+
+    uint16_t first = (h->next + PTP_GPTP_SYNC_HISTORY - h->n) % PTP_GPTP_SYNC_HISTORY;
+    uint16_t last = (h->next + PTP_GPTP_SYNC_HISTORY - 1) % PTP_GPTP_SYNC_HISTORY;
+    int64_t t0 = h->s[first].localNs;
+
+    if (h->s[last].localNs - t0 < PTP_GPTP_HISTORY_MIN_NS) {
+        return false;
+    }
+
+    double added = 0.0; // ns the tuning added to our time since the first Sync
+    double sum_time_ns = 0.0, sum_phase_ns = 0.0, sum_time_squared = 0.0, sum_time_phase = 0.0;
+
+    for (uint16_t k = 0; k < h->n; k++) {
+        const PtpGptpSyncSample *a = &h->s[(first + k) % PTP_GPTP_SYNC_HISTORY];
+
+        if (k > 0) {
+            const PtpGptpSyncSample *p = &h->s[(first + k - 1) % PTP_GPTP_SYNC_HISTORY];
+            added += p->tuningPpb * 1e-9 * (double)(a->localNs - p->localNs);
+        }
+
+        double sample_time_ns = (double)(a->localNs - t0);
+        double sample_phase_ns = added - (double)a->errorNs;
+
+        sum_time_ns += sample_time_ns;
+        sum_phase_ns += sample_phase_ns;
+        sum_time_squared += sample_time_ns * sample_time_ns;
+        sum_time_phase += sample_time_ns * sample_phase_ns;
+    }
+
+    double n = (double)h->n;
+    double den = n * sum_time_squared - sum_time_ns * sum_time_ns;
+
+    if (den <= 0.0) {
+        return false;
+    }
+
+    *pPpb = (n * sum_time_phase - sum_time_ns * sum_phase_ns) / den * 1e9;
+    *pLastErrorNs = h->s[last].errorNs;
+
+    return true;
+}
+
+void ptp_gptp_new_time_base(void) {
+    PtpGptpFollowUpInfo *own = &S.gptp.ownInfo;
+
+    own->gmTimeBaseIndicator++;
+    own->scaledLastGmFreqChange = 0;
+    memset(own->lastGmPhaseChange, 0, sizeof(own->lastGmPhaseChange));
+
+    double gmPpb = 0.0;
+    int64_t phaseNs = 0;
+
+#ifdef PTP_HLT_INTERFACE
+    if (gm_rate_ppb(&gmPpb, &phaseNs)) {
+        // our clock keeps the tuning it has; against the grandmaster we followed that is this fractional offset
+        double change = (S.hwclock.tuning_ppb - gmPpb) * 1e-9;
+        double scaled = change * TWO_POW_41;
+
+        own->scaledLastGmFreqChange = (int32_t)((scaled > 2147483647.0)    ? 2147483647.0
+                                                : (scaled < -2147483648.0) ? -2147483648.0
+                                                                           : llround(scaled));
+
+        // lastGmPhaseChange, ScaledNs (96 bits, ns x 2^16, two's complement), big-endian: our time minus the
+        // grandmaster's at its last Sync
+        __int128 ps = (__int128)phaseNs * 65536;
+        for (int i = 11; i >= 0; i--) {
+            own->lastGmPhaseChange[i] = (uint8_t)(ps & 0xFF);
+            ps >>= 8;
+        }
+    }
+#endif
+
+    CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+    CLILOG(S.logging.info, "time base %u as grandmaster: scaledLastGmFreqChange %" PRId32 ", phase %" PRId64 " ns\n",
+           (unsigned)own->gmTimeBaseIndicator, own->scaledLastGmFreqChange, phaseNs);
+
+    ptp_gptp_sync_history_clear();
 }
 
 void ptp_gptp_reset(void) {

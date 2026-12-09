@@ -654,6 +654,28 @@ typedef struct {
     uint32_t sent;        ///< reverse Sync/Follow_Up pairs sent
 } PtpGptpRsyncState;
 
+#ifndef PTP_GPTP_SYNC_HISTORY
+#define PTP_GPTP_SYNC_HISTORY (256) ///< Syncs kept: 32 s at 125 ms (the line's error falls as the span^1.5)
+#endif
+
+/**
+ * @brief One Sync followed as a slave: when it came, our clock's time error at it, and the tuning applied after it.
+ */
+typedef struct {
+    int64_t localNs;   ///< its receipt time on our clock [ns]
+    int64_t errorNs;   ///< our time minus the grandmaster's at it [ns]
+    double tuningPpb;  ///< our clock's tuning from it on [ppb]
+} PtpGptpSyncSample;
+
+/**
+ * @brief The last Syncs followed as a slave, in a ring.
+ */
+typedef struct {
+    PtpGptpSyncSample s[PTP_GPTP_SYNC_HISTORY]; ///< the samples
+    uint16_t n;                                 ///< how many are kept
+    uint16_t next;                              ///< where the next goes
+} PtpGptpSyncHistory;
+
 /**
  * @brief IEEE 802.1AS (gPTP) time-aware end station state of the port.
  */
@@ -686,6 +708,10 @@ typedef struct {
     PtpGptpFollowUpInfo fuInfo; ///< the master's last Follow_Up information
     double rateRatio;           ///< the grandmaster's clock / ours
     PtpGptpRsyncState rsync;    ///< reverse sync
+
+    // ---- our time base as grandmaster (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7-11.4.4.3.9) ----
+    PtpGptpFollowUpInfo ownInfo; ///< the Follow_Up information TLV we send as grandmaster
+    PtpGptpSyncHistory syncHist; ///< the last sync information followed as a slave, for the change on taking over
 } PtpGptpState;
 
 #define PTP_LINK_SPEED_LATENCIES (4) ///< link speeds that may have latencies of their own

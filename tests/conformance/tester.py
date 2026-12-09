@@ -451,7 +451,9 @@ class GrandMaster:
     it) and sync_interval_s (Sync sent this often while its logMessageInterval
     stays log_sync; None: as log_sync says). These three may also be given
     here, so that the first Sync already follows them. announce_interval_s
-    does for Announce what sync_interval_s does for Sync.
+    does for Announce what sync_interval_s does for Sync. rate_ppb makes the
+    grandmaster time run that much faster than CLOCK_REALTIME from the
+    grandmaster's start.
     """
 
     def __init__(self, ep: Endpoint, *, identity: Optional[bytes] = None, port: int = 1,
@@ -461,7 +463,7 @@ class GrandMaster:
                  steps_removed: int = 0, path_trace=None, time_offset_ns: int = 0,
                  fu_info: Optional[gptp.FollowUpInfoTlv] = None, fu_mode: str = "paired",
                  fu_delay_s: float = 0.0, sync_interval_s: Optional[float] = None,
-                 announce_interval_s: Optional[float] = None):
+                 announce_interval_s: Optional[float] = None, rate_ppb: float = 0.0):
         self.ep = ep
         self.identity = identity or ep.identity
         self.port = port
@@ -487,6 +489,8 @@ class GrandMaster:
         self.fu_delay_s = fu_delay_s
         self.sync_interval_s = sync_interval_s
         self.announce_interval_s = announce_interval_s
+        self.rate_ppb = rate_ppb
+        self.t_start_ns = time.time_ns()
         self._late_follow_ups = []      # (when to send, the Follow_Up), in sending order
 
         self.sync_seq = 0
@@ -545,7 +549,7 @@ class GrandMaster:
         fu = gptp.build_follow_up(
             src,
             fu_seq,
-            t1 + self.time_offset_ns,
+            t1 + self.time_offset_ns + round((t1 - self.t_start_ns) * self.rate_ppb * 1e-9),
             domain=self.domain,
             log_interval=self.log_sync,
             info=self.fu_info,

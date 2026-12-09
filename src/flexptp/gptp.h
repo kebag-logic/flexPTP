@@ -275,6 +275,25 @@ void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t leng
 const uint8_t *ptp_gptp_find_tlv(const uint8_t *pData, uint32_t size, uint32_t from, uint16_t type, int32_t orgSubType, uint16_t *pLen);
 
 /**
+ * A Sync the slave followed: its receipt time on our clock, our time error at it (our time minus the grandmaster's)
+ * and the tuning our clock runs at from it on. Kept for the frequency and phase change of our time base when we take
+ * over as grandmaster.
+ */
+void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb);
+
+/**
+ * Forget the Syncs followed: the clock was stepped or its servo reset, so they no longer tell its rate.
+ */
+void ptp_gptp_sync_history_clear(void);
+
+/**
+ * Our time base as grandmaster changes: we followed another grandmaster and now provide the time ourselves. A new
+ * gmTimeBaseIndicator, and the phase and frequency of our time against the grandmaster's we followed as
+ * lastGmPhaseChange and scaledLastGmFreqChange (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 10.2.2.1.8-10.2.2.1.10).
+ */
+void ptp_gptp_new_time_base(void);
+
+/**
  * Write the Follow_Up information TLV (32 bytes).
  *
  * @param p where to write it

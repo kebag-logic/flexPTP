@@ -936,6 +936,77 @@ def g3_aging_instant(ctx: Context) -> list:
     return out
 
 
+# G3.15: a grandmaster-capable DUT that followed another grandmaster provides its own time base once that one goes:
+# in its Follow_Up information TLV as grandmaster again, a gmTimeBaseIndicator it did not carry before and the
+# frequency of its time against the grandmaster's it followed, scaledLastGmFreqChange = 2^41 x (rate ratio - 1)
+# (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 10.2.2.1.8-10.2.2.1.10, 11.4.4.3.7-11.4.4.3.9; the bench's
+# grandmaster change). The rate ratio is exact here: the DUT's virtual clock runs at its drift plus its tuning from
+# CLOCK_REALTIME (its status block holds the tuning it keeps as grandmaster), the tester's grandmaster at rate_ppb.
+GM_CHANGE_DRIFT_PPB = 20000      # the DUT's own oscillator, 20 ppm fast
+GM_CHANGE_RATE_PPB = 10000       # the tester's grandmaster time, 10 ppm fast
+GM_CHANGE_TOL = 0.5              # the bench's tolerance on the frequency change
+GM_CHANGE_HOST_PPB = 30.0        # below it, an absolute 30 ppb: this host's software timestamps (the line's error
+                                 # measured up to 20 ppb with five runs at once)
+GM_CHANGE_SLAVE_S = 33.0         # SLAVE as long as on the bench (3 s, then 30 s silent): the DUT's 32 s of Syncs
+
+
+def _fu_infos(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
+    caps = ctx.dut_frames(dut_id, types=gptp.FOLLOW_UP, since=t0, until=t1, domain=0)
+    return [c.msg.info for c in caps if getattr(c.msg, "info", None) is not None]
+
+
+def g3_gm_change(ctx: Context) -> list:
+    """G3.15a/b grandmaster alone, then SLAVE of the tester's grandmaster (its time 10 ppm fast) for 33 s, then that
+    grandmaster stops: as grandmaster again the DUT's Follow_Up TLV carries one gmTimeBaseIndicator, none it carried
+    before (a), and scaledLastGmFreqChange within 50 % (or 30 ppb) of 2^41 x (its time's rate / the grandmaster's - 1)
+    (b) (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7, 11.4.4.3.9). The 30 ppb is this host's: its software
+    timestamps put the DUT's time errors 0.4 to 0.8 us rms about the line it fits, with bursts under load; the
+    board's hardware timestamps, tens of ns, leave the bench's 50 %."""
+    ctx.responder()
+    dut = ctx.dut(drift_ppb=GM_CHANGE_DRIFT_PPB)
+
+    if wait_master(dut) is None:
+        return [("G3.15", False, "never MASTER alone: %r" % dut.status())]
+
+    dut_id = dut.identity()
+    t0 = now_ns()
+    time.sleep(3.0)
+    before = _fu_infos(ctx, dut_id, t0, now_ns())
+
+    gm = ctx.gm(rate_ppb=GM_CHANGE_RATE_PPB)
+
+    if wait_slave_to(dut, gm.identity) is None:
+        return [("G3.15", False, "never SLAVE to the tester: %r" % dut.status())]
+
+    time.sleep(GM_CHANGE_SLAVE_S)
+    gm.send_announce = False
+    gm.send_sync = False
+
+    if dut.wait_status(is_state(MASTER), ANNOUNCE_TIMEOUT_S[1] + 2) is None:
+        return [("G3.15", False, "never MASTER again: %r" % dut.status())]
+
+    t1 = now_ns()
+    time.sleep(3.0)
+    after = _fu_infos(ctx, dut_id, t1, now_ns())
+    st = dut.status()
+
+    tb, ta = sorted({i.gm_time_base_indicator for i in before}), sorted({i.gm_time_base_indicator for i in after})
+    fa = sorted({i.scaled_last_gm_freq_change for i in after})
+    ok_a = bool(before) and len(ta) == 1 and not (set(ta) & set(tb))
+    out = [("G3.15a", ok_a, "gmTimeBaseIndicator %s before (%d Follow_Ups), %s as grandmaster again (%d)" % (
+        tb, len(before), ta, len(after)))]
+
+    ours = 1.0 + (GM_CHANGE_DRIFT_PPB + st.tuning_ppb) * 1e-9
+    theirs = 1.0 + GM_CHANGE_RATE_PPB * 1e-9
+    expected = 2.0 ** 41 * (ours / theirs - 1.0)
+    tol = max(GM_CHANGE_TOL * abs(expected), 2.0 ** 41 * GM_CHANGE_HOST_PPB * 1e-9)
+    ok_b = len(fa) == 1 and abs(fa[0] - expected) <= tol
+    out.append(("G3.15b", ok_b, "scaledLastGmFreqChange %s, expected %.0f +/- %.0f (tuning kept %.3f ppb, drift %d ppb,"
+                " the grandmaster %+d ppb)" % (fa, expected, tol, st.tuning_ppb, GM_CHANGE_DRIFT_PPB,
+                                               GM_CHANGE_RATE_PPB)))
+    return out
+
+
 def g3_sync_info(ctx: Context) -> list:
     """G3.11 only a Sync with its own Follow_Up is sync information (IEEE 802.1AS-2011 11.2.13: a Follow_Up of the
     Sync's sequenceId, before the next Sync); the master information ages on syncReceiptTimeout without it (10.3.10,
@@ -1685,6 +1756,7 @@ CHECKS = [
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),
     ("g3-aging-instant", g3_aging_instant),
+    ("g3-gm-change", g3_gm_change),
     ("g3-sync-info", g3_sync_info),
     ("g3-follow-up-timing", g3_follow_up_timing),
     ("g3-slave-silent", g3_slave_silent),

@@ -175,6 +175,14 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
     ptp_construct_binary_header(followUp.data, &header); // insert header
     ptp_write_binary_timestamps(followUp.data, &t1, 1);  // insert t1 timestamp
 
+    // 802.1AS: the information TLV of our time base as grandmaster (IEEE 802.1AS-2011 10.2.8.2.1 i)-l), 11.4.4.3):
+    // rateRatio 1, our gmTimeBaseIndicator and its last phase and frequency change
+    if (S.gptp.enabled && (followUp.size >= PTP_PCKT_SIZE_FOLLOW_UP + PTP_GPTP_FOLLOW_UP_INFO_TLV_LEN)) {
+        PtpGptpFollowUpInfo info = S.gptp.ownInfo;
+        info.cumulativeScaledRateOffset = 0;
+        ptp_gptp_write_follow_up_info(followUp.data + PTP_PCKT_SIZE_FOLLOW_UP, &info);
+    }
+
     // setup packet
     followUp.tag = RPMT_RANDOM;
     followUp.pTxCb = NULL;
