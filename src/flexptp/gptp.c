@@ -70,6 +70,14 @@ void ptp_gptp_set_port_state(PtpBmcaFsmState state) {
     CLILOG(S.logging.logid && S.logging.bmca, "[LOG-BMCA] ");
     CLILOG(S.logging.bmca, "%s -> %s\n", PORT_STATE_NAMES[S.bmca.state], PORT_STATE_NAMES[state]);
 
+    // a SlavePort that turns MasterPort has new information to announce: its Announce goes at once, before any
+    // message received after it can make it a SlavePort again (IEEE 802.1AS-2011 10.3.12 Figure 10-15: TRANSMIT_ANNOUNCE
+    // on newInfo of a MasterPort, not only at announceSendTime). The core's handling of the MASTER event takes it, also
+    // when the port has already turned SlavePort again by then.
+    if ((S.bmca.state == PTP_BMCA_SLAVE) && (state == PTP_BMCA_MASTER)) {
+        S.gptp.announceAtOnce = true;
+    }
+
     S.bmca.stateDuration = 0;
     S.bmca.state = state;
 

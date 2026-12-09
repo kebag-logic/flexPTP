@@ -867,6 +867,75 @@ def g3_timeouts(ctx: Context) -> list:
     return out
 
 
+# G3.14: an Announce at the announce receipt timeout instant (owner ruling 2026-11-05, FPGA-gPTP #100
+# item 3): it does not refresh the port, the timeout wins the tie. With Announce 3 x 1 s apart the DUT ages the
+# master information at every instant, takes the grandmaster role and announces at once (IEEE 802.1AS-2011 Figure
+# 10-13: aged when currentTime >= announceReceiptTimeoutTime; Figure 10-15: a MasterPort with newInfo sends its
+# Announce), then follows the late Announce again. The window per gap (a, b) is the bench's (Milan v1.2 4.2.6.2.3
+# Table 4.2's shortest timeout, 2.7 s, after a, to one announce interval of the DUT, 1 s, after b).
+AGING_EARLIEST_S = 2.7
+AGING_BOUND_S = 1.0
+AGING_PAST_INSTANT_S = 3.002     # 2 ms past the instant: past the tester's own send jitter
+AGING_TIE_S = 2.9995             # 0.5 ms before it: within the tie (1 ms), read as at the instant
+AGING_BEFORE_INSTANT_S = 2.990   # 10 ms before it: the information is fresh, nothing ages
+AGING_WINDOW_S = 20.0
+
+
+def _aging_gaps(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
+    """(gap s, acted) for each gap between the tester's consecutive Announces sent in [t0, t1]: acted when the DUT
+    sent an Announce, Sync or Follow_Up of its own on domain 0 from AGING_EARLIEST_S after the first to
+    AGING_BOUND_S after the second."""
+    ann = [c.ts for c in ctx.ep.frames(direction="tx", types=gptp.ANNOUNCE, since=t0, until=t1, domain=0)]
+    own = [c.ts for c in ctx.dut_frames(dut_id, types=(gptp.ANNOUNCE, gptp.SYNC, gptp.FOLLOW_UP), since=t0,
+                                        domain=0)]
+    out = []
+
+    for a, b in zip(ann, ann[1:]):
+        lo, hi = a + int(AGING_EARLIEST_S * 1e9), b + int(AGING_BOUND_S * 1e9)
+        out.append(((b - a) / 1e9, any(lo <= t <= hi for t in own)))
+
+    return out
+
+
+def g3_aging_instant(ctx: Context) -> list:
+    """G3.14a Announce 3.002 s apart (logMessageInterval 0, announceReceiptTimeout 3): the DUT acts as grandmaster
+    in every gap, as the timeout instant passes before each Announce; G3.14b Announce 2.990 s apart: in none (owner
+    ruling 2026-11-05; IEEE 802.1AS-2011 Figure 10-13, Figure 10-15); G3.14c Announce 2.9995 s apart: in
+    every gap, an Announce within the receipt times' error of the instant is at it (Milan v1.2 4.2.6.2.3 Table 4.2
+    allows the timeout from 2.7 s)."""
+    out = []
+    base = ctx.check_name
+    runs = (("G3.14a", AGING_PAST_INSTANT_S, True), ("G3.14b", AGING_BEFORE_INSTANT_S, False),
+            ("G3.14c", AGING_TIE_S, True))
+
+    for i, (name, gap, want) in enumerate(runs):
+        if i:
+            # a fresh DUT, tester and pcap for each spacing
+            ctx.end()
+            ctx.begin("%s-%s" % (base, name))
+
+        ctx.responder()
+        gm = ctx.gm(announce_interval_s=gap)
+        dut = ctx.dut()
+
+        if wait_slave_to(dut, gm.identity) is None:
+            out.append((name, False, "never SLAVE to the tester: %r" % dut.status()))
+            continue
+
+        # graded from a few seconds after the adoption, the servo settled
+        time.sleep(4.0)
+        dut_id = dut.identity()
+        t0 = now_ns()
+        time.sleep(AGING_WINDOW_S)
+        gaps = _aging_gaps(ctx, dut_id, t0, now_ns() - int(AGING_BOUND_S * 1e9))
+        acted = [g for g, a in gaps if a]
+        ok = len(gaps) >= 4 and (len(acted) == len(gaps) if want else not acted)
+        out.append((name, ok, "Announce every %.4f s: the DUT acted as grandmaster in %d of %d gaps (%s)" % (
+            gap, len(acted), len(gaps), fmt_s([g for g, _ in gaps]))))
+
+    return out
+
+
 def g3_sync_info(ctx: Context) -> list:
     """G3.11 only a Sync with its own Follow_Up is sync information (IEEE 802.1AS-2011 11.2.13: a Follow_Up of the
     Sync's sequenceId, before the next Sync); the master information ages on syncReceiptTimeout without it (10.3.10,
@@ -1615,6 +1684,7 @@ CHECKS = [
     ("g2-responder", g2_responder),
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),
+    ("g3-aging-instant", g3_aging_instant),
     ("g3-sync-info", g3_sync_info),
     ("g3-follow-up-timing", g3_follow_up_timing),
     ("g3-slave-silent", g3_slave_silent),

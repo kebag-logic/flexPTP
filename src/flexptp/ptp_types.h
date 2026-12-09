@@ -613,6 +613,7 @@ typedef struct {
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce
+    int64_t announceRxNs;          ///< its last Announce's receipt time on our clock [ns], 0: none
     uint32_t syncTmr;              ///< ticks since its last sync information (a Sync and its Follow_Up)
     uint16_t syncSeq;              ///< the sequenceId of the last Sync, while its Follow_Up is awaited
     int8_t syncLog;                ///< its logMessageInterval
@@ -675,6 +676,7 @@ typedef struct {
     bool pdelayStopped;   ///< a request said 127 for linkDelayInterval
     bool syncStopped;     ///< a request said 127 for timeSyncInterval
     bool announceStopped; ///< a request said 127 for announceInterval
+    bool announceAtOnce;  ///< the port turned MasterPort from SlavePort: its Announce goes at once (newInfo)
     bool computeNrr;      ///< computeNeighborRateRatio
     bool computeDelay;    ///< computeNeighborPropDelay
     uint32_t signalingRx; ///< message interval requests applied

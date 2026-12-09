@@ -450,7 +450,8 @@ class GrandMaster:
     after its Sync, sent from the thread, so that a later Sync may go before
     it) and sync_interval_s (Sync sent this often while its logMessageInterval
     stays log_sync; None: as log_sync says). These three may also be given
-    here, so that the first Sync already follows them.
+    here, so that the first Sync already follows them. announce_interval_s
+    does for Announce what sync_interval_s does for Sync.
     """
 
     def __init__(self, ep: Endpoint, *, identity: Optional[bytes] = None, port: int = 1,
@@ -459,7 +460,8 @@ class GrandMaster:
                  variance: int = 0x436A, priority2: int = 248, gm_identity: Optional[bytes] = None,
                  steps_removed: int = 0, path_trace=None, time_offset_ns: int = 0,
                  fu_info: Optional[gptp.FollowUpInfoTlv] = None, fu_mode: str = "paired",
-                 fu_delay_s: float = 0.0, sync_interval_s: Optional[float] = None):
+                 fu_delay_s: float = 0.0, sync_interval_s: Optional[float] = None,
+                 announce_interval_s: Optional[float] = None):
         self.ep = ep
         self.identity = identity or ep.identity
         self.port = port
@@ -484,6 +486,7 @@ class GrandMaster:
         self.fu_mode = fu_mode
         self.fu_delay_s = fu_delay_s
         self.sync_interval_s = sync_interval_s
+        self.announce_interval_s = announce_interval_s
         self._late_follow_ups = []      # (when to send, the Follow_Up), in sending order
 
         self.sync_seq = 0
@@ -573,7 +576,7 @@ class GrandMaster:
                     if self.send_announce:
                         self._announce()
 
-                    next_ann += gptp.log_interval_s(self.log_announce)
+                    next_ann += self.announce_interval_s or gptp.log_interval_s(self.log_announce)
 
                 if now >= next_sync:
                     if self.send_sync:

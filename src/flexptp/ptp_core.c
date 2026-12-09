@@ -238,6 +238,11 @@ void ptp_process_event(const PtpCoreEvent *event) {
         } else if (bmcaState == PTP_BMCA_MASTER) {
             ptp_slave_disable();
             ptp_master_enable();
+
+            if (S.gptp.enabled && S.gptp.announceAtOnce) {
+                S.gptp.announceAtOnce = false;
+                ptp_master_announce_now();
+            }
         } else {
             ptp_slave_disable();
             ptp_master_disable();

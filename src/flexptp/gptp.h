@@ -41,6 +41,10 @@ extern "C" {
 #define PTP_GPTP_ANNOUNCE_RECEIPT_TIMEOUT (3) ///< announceReceiptTimeout, in announce intervals
 #endif
 
+#ifndef PTP_GPTP_ANNOUNCE_TIE_NS
+#define PTP_GPTP_ANNOUNCE_TIE_NS (1000000) ///< an Announce this close before the announce receipt timeout instant is at it [ns]
+#endif
+
 #ifndef PTP_GPTP_SYNC_RECEIPT_TIMEOUT
 #define PTP_GPTP_SYNC_RECEIPT_TIMEOUT (3) ///< syncReceiptTimeout, in sync intervals
 #endif

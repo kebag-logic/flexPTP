@@ -485,6 +485,18 @@ void ptp_master_disable() {
     S.master.enabled = false;
 }
 
+void ptp_master_announce_now() {
+    if (!S.master.enabled || !S.gptp.enabled || !S.gptp.pdelay.asCapable || S.gptp.announceStopped) {
+        return;
+    }
+
+    ptp_send_announce_message();
+    PTP_IUEV(PTP_UEV_ANNOUNCE_SENT);
+
+    // as if sent at the tick that sends the periodic Announce (ptp_master_tick: announceTmr 1)
+    S.master.announceTmr = 1;
+}
+
 void ptp_master_tick() {
     if (!S.master.enabled) {
         return;

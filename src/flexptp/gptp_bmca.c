@@ -26,6 +26,7 @@
 #include "ptp_core.h"
 #include "ptp_defs.h"
 #include "slave.h"
+#include "timeutils.h"
 
 ///\cond 0
 #define S (gPtpCoreState)
@@ -262,6 +263,44 @@ void ptp_gptp_bmca_tick(void) {
 
 // ---- reception ----
 
+/**
+ * A received message's receipt time on our clock, in ns: its timestamp, or our clock now for a message the port gave
+ * none.
+ */
+static int64_t receipt_ns(const RawPtpMessage *pRawMsg) {
+    if ((pRawMsg->ts.sec != 0) || (pRawMsg->ts.nanosec != 0)) {
+        return nsI(&pRawMsg->ts);
+    }
+
+    TimestampU now;
+    PTP_HW_GET_TIME(&now);
+
+    return (int64_t)nsU(&now);
+}
+
+/**
+ * Has the announce receipt timeout instant of the master's last Announce passed at rxNs? The instant is
+ * announceReceiptTimeout intervals of the master's Announce after that Announce's receipt (IEEE 802.1AS-2011 10.3.11
+ * Figure 10-13, 10.6.3.2), and an Announce received at the instant does not refresh the port: the timeout wins the tie
+ * (owner ruling 2026-11-05; Figure 10-13 ages at currentTime >= announceReceiptTimeoutTime). The heartbeat's
+ * count ages the information when no Announce comes; this ages it when one comes at or past the instant, before the
+ * heartbeat's next tick.
+ *
+ * At the instant is within PTP_GPTP_ANNOUNCE_TIE_NS before it: where the port stamps no general message, both receipt
+ * times are software timestamps, and the kernel's receive latency is not the same for the two, so an Announce at the
+ * instant could read just before it. Milan v1.2 4.2.6.2.3 Table 4.2 allows the timeout from 2.7 s at a 1 s interval.
+ */
+static bool announce_aged_at(int64_t rxNs) {
+    if (B.announceRxNs == 0) {
+        return false;
+    }
+
+    int64_t intervalNs = (B.masterLogAnnounce >= 0) ? (1000000000LL << B.masterLogAnnounce)
+                                                     : (1000000000LL >> -B.masterLogAnnounce);
+
+    return (rxNs - B.announceRxNs) >= (PTP_GPTP_ANNOUNCE_RECEIPT_TIMEOUT * intervalNs) - PTP_GPTP_ANNOUNCE_TIE_NS;
+}
+
 void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) {
     // a port that is not asCapable takes no Announce
     if (!S.gptp.linkUp || !S.gptp.pdelay.asCapable) {
@@ -343,9 +382,24 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.announceRx++;
     PTP_IUEV(PTP_UEV_ANNOUNCE_RECVED);
 
+    int64_t rxNs = receipt_ns(pRawMsg);
+
     bool fromMaster = B.infoValid &&
                       (v.senderIdentity == B.master.senderIdentity) &&
                       (v.senderPort == B.master.senderPort);
+
+    // the selected master's Announce at or past its timeout instant: the information aged first, and this Announce
+    // is new information, as from any port (the port is grandmaster in between, and announces at once)
+    if (fromMaster && announce_aged_at(rxNs)) {
+        B.announceTimeouts++;
+
+        CLILOG(S.logging.logid && S.logging.bmca, "[LOG-BMCA] ");
+        CLILOG(S.logging.bmca, "announce receipt timeout at the Announce's receipt: the master information is aged\n");
+
+        B.infoValid = false;
+        ptp_gptp_bmca_reselect();
+        fromMaster = false;
+    }
 
     // the selected master's port updates its information, whatever it says;
     // another port replaces it only with better information
@@ -363,6 +417,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;
+    B.announceRxNs = rxNs;
 
     if (!fromMaster) {
         // a new master: its Syncs are awaited from now

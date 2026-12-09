@@ -51,6 +51,13 @@ void ptp_master_enable();
  */
 void ptp_master_disable();
 
+/**
+ * Send an Announce now, as a MasterPort does on new information (IEEE 802.1AS-2011 Figure 10-15), if the periodic
+ * Announce may go (asCapable, not stopped by a message interval request); the next periodic one follows one announce
+ * interval later.
+ */
+void ptp_master_announce_now();
+
 
 // -------------
 
