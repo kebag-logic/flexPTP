@@ -32,6 +32,12 @@ void ptp_clear_stats();
 const PtpStats* ptp_get_stats(); 
 
 /**
+ * The master has changed, to another, to this system itself or to none: the
+ * lock ends and is earned again against the new one (stats.c).
+ */
+void ptp_stats_master_changed();
+
+/**
  * Collect statistics.
  * 
  * @param d time error in nanoseconds.

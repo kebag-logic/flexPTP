@@ -29,6 +29,7 @@
 #include "ptp_core.h"
 #include "ptp_defs.h"
 #include "slave.h"
+#include "stats.h"
 #include "timeutils.h"
 
 ///\cond 0
@@ -137,6 +138,11 @@ static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
         }
         B.gmIdentity = gm;
         B.gmChanges++;
+
+        // The lock held was to the previous grandmaster. An end station's one
+        // port leaves or takes the slave role only with a grandmaster change
+        // (to or from this system itself, or none), so this covers both.
+        ptp_stats_master_changed();
 
         CLILOG(S.logging.logid && S.logging.bmca, "[LOG-BMCA] ");
         CLILOG(S.logging.bmca, "grandmaster %02x%02x%02x.%02x%02x.%02x%02x%02x\n",
