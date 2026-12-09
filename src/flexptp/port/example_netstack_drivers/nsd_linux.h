@@ -82,7 +82,21 @@ bool linux_nsd_preinit(const char * ifn);
 void linux_nsd_cleanup(void);
 
 /**
- * Set PHC time.
+ * Called around each step of the clock, from the thread that steps it: with
+ * false just before linux_set_time() sets the clock, with true once it has.
+ */
+typedef void (*LinuxStepHook)(bool done);
+
+/**
+ * Set the hook called around each step of the clock (NULL for none). It may
+ * be set or cleared while the PTP task runs.
+ *
+ * @param hook the hook
+ */
+void linux_nsd_set_step_hook(LinuxStepHook hook);
+
+/**
+ * Set PHC time: a step of the clock, between two calls of the step hook.
  *
  * @param seconds seconds part
  * @param nanoseconds nanoseconds part

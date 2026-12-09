@@ -15,6 +15,9 @@
 #   S.2   the slave's virtual clock converges: |vclock - CLOCK_REALTIME| <=
 #         100 us over its last 5 one-second reports (the master runs on
 #         CLOCK_REALTIME itself)
+#   S.3   the status block counts the slave's clock steps (its lock's time
+#         correction of the 50 ms): twice each, so an even count at rest, at
+#         least 2; the master's 0
 #   G1.4  neither interface has an IPv4 address
 #   G1.3  stdin at end of file, no terminal: under 2 % CPU over 10 s
 #   G1.1  veth1 down for 2 s: the slave keeps running, its status block says
@@ -197,6 +200,22 @@ if [ "$converged" = yes ]; then
 	pass "S.2 the slave's clock converges: worst |error| of the last 5 s $e ns (<= 100000)"
 else
 	fail "S.2 the slave's clock converges: worst |error| of the last 5 s $(last_error "$TMP/slave.log" 5) ns"
+fi
+
+# ---- S.3 ----
+
+# Each step of the clock counts twice in the block's header: as it begins and
+# once it is done, so an odd count is a step in progress. A reader (a talker
+# stamping presentation times) sees a step at the sample it happens, without
+# measuring the clock. The slave's lock stepped its 50 ms; the master never
+# steps.
+s=$(field "$TAG-s" steps)
+m=$(field "$TAG-m" steps)
+
+if [ -n "$s" ] && [ "$s" -ge 2 ] && [ $((s % 2)) -eq 0 ] && [ "$m" = 0 ]; then
+	pass "S.3 the status block counts the slave's clock steps: $s, each twice, none in progress; the master's 0"
+else
+	fail "S.3 the status block counts the slave's clock steps (slave steps '$s', master '$m')"
 fi
 
 # ---- G1.4 ----

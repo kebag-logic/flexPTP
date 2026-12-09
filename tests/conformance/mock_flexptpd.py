@@ -5,6 +5,7 @@
 while the daemon is being written. It follows the command-line and status
 block contract and a simplified 802.1AS end station; it is not a reference
 implementation, and passing against it proves the harness, not the standard.
+UNMODELLED lists the checks it does not model; run.py expects those to fail.
 
 usage: mock_flexptpd.py -i IF [-c CONFIG] [-s] [-O NS] [-D PPB] [-P PRIO] [-m NAME] [-q] [-v]
 """
@@ -29,16 +30,45 @@ from tester import Endpoint, now_ns                 # noqa: E402
 IFF_RUNNING = 0x40
 SIOCGIFFLAGS = 0x8913
 
+# The checks of daemon behaviour this double does not model, and why. Against
+# it, run.py expects exactly these to fail (XFAIL); one that passes fails the run.
+_NO_LATENCY = "ptp latency does not move its timestamps to the reference plane"
+_NO_CEASE = "no ptp gptp cease: its Pdelay_Req never stop after answers from two clock identities"
+_LATE_FOLLOW_UP = "a Follow_Up after its Sync's interval still counts as sync information"
+_AGING = "it ages Announce information on its polling period, not at the receipt timeout's instant"
+_TIME_BASE = "its gmTimeBaseIndicator stays 0 when it is grandmaster again"
+_FREQ_CHANGE = "its scaledLastGmFreqChange stays 0 when it is grandmaster again"
+_NO_DISABLED = "its port is never DISABLED: with no peer it stays LISTENING with an empty path trace"
+UNMODELLED = {
+    "G2.5a": _NO_LATENCY,
+    "G2.5b": _NO_LATENCY,
+    "G2.5c": _NO_LATENCY,
+    "G2.6b": _NO_CEASE,
+    "G2.6c": _NO_CEASE,
+    "G3.8c": "no ptp gptp minorversion: its headers always carry minorVersionPTP 1",
+    "G3.9d": "it logs no skew estimate, and the check needs one after the step",
+    "G3.12b": "no ptp gptp pathretain: an Announce without a path trace TLV empties its trace",
+    "G3.13a": _LATE_FOLLOW_UP,
+    "G3.13b": _LATE_FOLLOW_UP,
+    "G3.13c": _LATE_FOLLOW_UP,
+    "G3.14a": _AGING,
+    "G3.14c": _AGING,
+    "G3.15a": _TIME_BASE,
+    "G3.15b": _FREQ_CHANGE,
+    "G3.15c": _TIME_BASE,
+    "G3.15d": _FREQ_CHANGE,
+    "G3.15e": _TIME_BASE,
+    "G3.17": _NO_DISABLED,
+}
+UNMODELLED.update({f"G3.16-{case}-{step}": _NO_DISABLED
+                   for case in ("capable", "gm-off", "priority255", "slave-only")
+                   for step in ("startup", "loss", "link-down", "link-return")})
 
-def link_running(ifname: str) -> bool:
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
-    try:
-        req = struct.pack("16sH14x", ifname.encode(), 0)
-        flags = struct.unpack("16sH14x", fcntl.ioctl(s.fileno(), SIOCGIFFLAGS, req))[1]
-        return bool(flags & IFF_RUNNING)
-    finally:
-        s.close()
+def link_running(sock: socket.socket, ifname: str) -> bool:
+    req = struct.pack("16sH14x", ifname.encode(), 0)
+    flags = struct.unpack("16sH14x", fcntl.ioctl(sock.fileno(), SIOCGIFFLAGS, req))[1]
+    return bool(flags & IFF_RUNNING)
 
 
 class Mock:
@@ -100,7 +130,9 @@ class Mock:
         self.sig_rx = 0
         self.rsync_sent = 0
 
-        self.link = link_running(a.i)
+        # link_running's socket, one for the double's life: the loop asks every 5 ms
+        self.ioctl_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.link = link_running(self.ioctl_sock, a.i)
         self.updates = 0
 
         self.seq_sync = 0
@@ -109,6 +141,7 @@ class Mock:
 
         self.shm_path = "/dev/shm/" + (a.m or "flexptpd." + a.i)
         self.shm_seq = 0
+        self.shm_file = None
 
         self.ep.add_handler(self.on_frame)
 
@@ -383,19 +416,28 @@ class Mock:
         for i, ident in enumerate(path):
             st.pathTrace[i] = gptp.clock_id_int(ident)
 
-        size = stmod.STATUS_OFFSET + len(bytes(st))
+        body = bytes(st)
+        size = stmod.STATUS_OFFSET + len(body)
 
         if not os.path.exists(self.shm_path):
             with open(self.shm_path, "wb") as f:
                 f.write(bytes(size))
 
-        with open(self.shm_path, "r+b") as f:
-            self.shm_seq += 1
-            f.write(bytes(stmod.ShmHeader(stmod.MAGIC.rstrip(b"\0"), stmod.LAYOUT, self.shm_seq, len(bytes(st)), 0)))
-            f.write(bytes(st))
-            f.seek(0)
-            self.shm_seq += 1
-            f.write(bytes(stmod.ShmHeader(stmod.MAGIC.rstrip(b"\0"), stmod.LAYOUT, self.shm_seq, len(bytes(st)), 0)))
+        # the file at the path, kept open while it stays the same file
+        ino = os.stat(self.shm_path).st_ino
+        if self.shm_file is None or os.fstat(self.shm_file.fileno()).st_ino != ino:
+            if self.shm_file is not None:
+                self.shm_file.close()
+            self.shm_file = open(self.shm_path, "r+b", buffering=0)
+
+        f = self.shm_file
+        f.seek(0)
+        self.shm_seq += 1
+        f.write(bytes(stmod.ShmHeader(stmod.MAGIC.rstrip(b"\0"), stmod.LAYOUT, self.shm_seq, len(body), 0)))
+        f.write(body)
+        f.seek(0)
+        self.shm_seq += 1
+        f.write(bytes(stmod.ShmHeader(stmod.MAGIC.rstrip(b"\0"), stmod.LAYOUT, self.shm_seq, len(body), 0)))
 
     # ---- the loop ----
 
@@ -406,7 +448,7 @@ class Mock:
             now = time.monotonic()
 
             with self.lock:
-                link = link_running(self.a.i)
+                link = link_running(self.ioctl_sock, self.a.i)
 
                 if link != self.link:
                     self.link = link
@@ -446,6 +488,10 @@ class Mock:
             stop.wait(0.005)
 
         self.ep.close()
+        self.ioctl_sock.close()
+
+        if self.shm_file is not None:
+            self.shm_file.close()
 
         try:
             os.unlink(self.shm_path)

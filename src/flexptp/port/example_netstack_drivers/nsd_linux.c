@@ -25,6 +25,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -1304,19 +1305,36 @@ void linux_adjust_clock(double tuning_ppb) {
     }
 }
 
+static _Atomic(LinuxStepHook) step_hook;
+
+void linux_nsd_set_step_hook(LinuxStepHook hook) {
+    atomic_store(&step_hook, hook);
+}
+
+static void step_notify(bool done) {
+    LinuxStepHook hook = atomic_load(&step_hook);
+
+    if (hook != NULL) {
+        hook(done);
+    }
+}
+
 void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
+    step_notify(false);
+
     if (sw_mode) {
         pthread_mutex_lock(&vclock_lock);
         vclock_rt_base = clock_ns(CLOCK_REALTIME);
         vclock_v_base = (int64_t)seconds * NS_PER_SEC + nanoseconds;
         pthread_mutex_unlock(&vclock_lock);
-        return;
+    } else {
+        struct timespec ts = {.tv_sec = seconds, .tv_nsec = nanoseconds};
+        if (clock_settime(phc_clkid, &ts) < 0) {
+            MSG("Failed to set the PHC time!\n");
+        }
     }
 
-    struct timespec ts = {.tv_sec = seconds, .tv_nsec = nanoseconds};
-    if (clock_settime(phc_clkid, &ts) < 0) {
-        MSG("Failed to set the PHC time!\n");
-    }
+    step_notify(true);
 }
 
 void linux_get_time(TimestampU *pTime) {

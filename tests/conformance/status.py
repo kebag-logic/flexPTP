@@ -7,7 +7,7 @@
         uint32_t layout;        // PTP_GPTP_STATUS_VERSION
         uint32_t seq;           // seqlock: odd while the daemon writes
         uint32_t size;          // sizeof(PtpGptpStatus)
-        uint32_t _r;
+        uint32_t steps;         // the clock's steps: +1 as one begins, +1 once done
         PtpGptpStatus status;   // src/flexptp/gptp_status.h
     };
 
@@ -114,7 +114,7 @@ class ShmHeader(ctypes.Structure):
         ("layout", ctypes.c_uint32),
         ("seq", ctypes.c_uint32),
         ("size", ctypes.c_uint32),
-        ("_r", ctypes.c_uint32),
+        ("steps", ctypes.c_uint32),
     ]
 
 
