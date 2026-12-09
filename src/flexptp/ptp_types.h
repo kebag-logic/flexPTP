@@ -601,6 +601,7 @@ typedef struct {
     uint8_t timeSource;            ///< its timeSource
     uint16_t pathTraceN;           ///< entries in pathTrace
     uint64_t pathTrace[PTP_GPTP_PATH_TRACE_MAX]; ///< its path trace (wire order)
+    bool pathTlv;                  ///< its last Announce carried a path trace TLV
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce
@@ -654,6 +655,7 @@ typedef struct {
     uint16_t allowedLostResponses;      ///< consecutive unanswered Pdelay_Req tolerated
     bool gmCapable;                     ///< this end station may become grandmaster
     uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)
+    bool pathRetain;                    ///< a master's Announce without a path trace TLV leaves the path as it was
 
     // ---- current intervals: the profile's, unless a message interval request moved them ----
     int8_t logPdelay;     ///< currentLogPdelayReqInterval

@@ -923,6 +923,51 @@ def g3_path_trace(ctx: Context) -> list:
     return out
 
 
+def g3_path_retain(ctx: Context) -> list:
+    """G3.12 a better master's Announce without a path trace TLV:
+    a: by default the path trace is then empty (IEEE 802.1AS-2020 10.3.9.23 NOTE 2, 10.3.11.2.1 d));
+    b: with "ptp gptp pathretain on" it is left as it was (IEEE 802.1AS-2011 10.3.10.2.1 d): the pathTrace is
+       copied only from a path trace TLV), here the DUT alone from when it was grandmaster; an Announce with a TLV
+       then sets it (the master's trace, then the DUT), and one without it leaves it so."""
+    out = []
+    gm_id = bytes.fromhex("020000fffe0000c3")
+    ctx.responder()
+
+    for name, config in (("G3.12a", []), ("G3.12b", ["ptp gptp pathretain on"])):
+        dut = ctx.dut(config)
+
+        if wait_master(dut) is None:
+            out.append((name, False, "never MASTER alone: %r" % dut.status()))
+            dut.stop()
+            continue
+
+        dut_id = dut.identity()
+        dut.wait_status(lambda s: s.path_trace == [dut_id], 3.0)
+        gm = ctx.gm(identity=gm_id, path_trace=False)
+        want = [] if name == "G3.12a" else [dut_id]
+        st = dut.wait_status(lambda s, w=want: s.portState == SLAVE and s.path_trace == w, SLAVE_WITHIN_S)
+        detail = "no TLV: %s" % _path(dut.status())
+
+        if name == "G3.12b" and st is not None:
+            gm.path_trace = None                     # the master's own identity as its trace
+            st = dut.wait_status(lambda s: s.portState == SLAVE and s.path_trace == [gm_id, dut_id], 5.0)
+            detail += "; a TLV: %s" % _path(dut.status())
+
+            if st is not None:
+                gm.path_trace = False
+                time.sleep(3.0)
+                st = dut.status()
+                st = st if st is not None and st.path_trace == [gm_id, dut_id] else None
+                detail += "; no TLV again: %s" % _path(dut.status())
+
+        out.append((name, st is not None, detail))
+        gm.send_announce = False
+        gm.send_sync = False
+        dut.stop()
+
+    return out
+
+
 MEAN_TOL = 0.001                 # a mean message interval: +/-0.1 %, against the exact value
 
 
@@ -1379,6 +1424,7 @@ CHECKS = [
     ("g3-header-quality", g3_header_quality),
     ("g3-gm-timescale", g3_gm_timescale),
     ("g3-path-trace", g3_path_trace),
+    ("g3-path-retain", g3_path_retain),
     ("g4-signaling", g4_signaling),
     ("g5-rsync-messages", g5_rsync_messages),
     ("g5-rsync-error", g5_rsync_error),

@@ -394,15 +394,22 @@ static CMD_FUNCTION(CB_gptp) {
             if (!ptp_gptp_set_minor_version(atoi(ppArgs[1]))) {
                 return -1;
             }
+        } else if (!strcmp(ppArgs[0], "pathretain")) {
+            int en = on_off(ppArgs[1]);
+            if (en < 0) {
+                return -1;
+            }
+            ptp_gptp_set_path_retain(en == 1);
         } else {
             return -1;
         }
 
-        MSG("> neighborPropDelayThresh %" __PRI64_PREFIX "d ns, allowedLostResponses %u, gmCapable %s, minorVersionPTP %u\n",
+        MSG("> neighborPropDelayThresh %" __PRI64_PREFIX "d ns, allowedLostResponses %u, gmCapable %s, minorVersionPTP %u, pathRetain %s\n",
             ptp_gptp_get_neighbor_prop_delay_thresh(),
             (unsigned)ptp_gptp_get_allowed_lost_responses(),
             ptp_gptp_get_gm_capable() ? "on" : "off",
-            (unsigned)ptp_gptp_get_minor_version());
+            (unsigned)ptp_gptp_get_minor_version(),
+            ptp_gptp_get_path_retain() ? "on" : "off");
         return 0;
     }
 
@@ -528,7 +535,7 @@ void ptp_register_cli_commands() {
     sCmds[CMD_LOGPERIOD] = CLI_REG_CMD("ptp period <delreq|sync|ann> [<lp>|matched]\t\t\tPrint or set log. periods", 2, 0, CB_logPeriod);
     sCmds[CMD_COARSE_THRESHOLD] = CLI_REG_CMD("ptp coarse [threshold]\t\t\tPrint or set coarse correction threshold", 2, 0, CB_coarseThreshold);
     sCmds[CMD_PRIORITY] = CLI_REG_CMD("ptp priority [<p1> <p2>]\t\t\tPrint or set clock priority fields", 2, 0, CB_priority);
-    sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
+    sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}|pathretain {on|off}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
     sCmds[CMD_RSYNC] = CLI_REG_CMD("ptp rsync [on|off|domain <n>|rate <pct>|interval <ms>]\t\t\tReverse sync: the recovered clock sent back to a tester", 2, 0, CB_rsync);
     sCmds[CMD_N] = -1;
 #endif // CLI_REG_CMD

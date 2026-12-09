@@ -92,6 +92,7 @@ void ptp_gptp_init(void) {
     S.gptp.allowedLostResponses = PTP_GPTP_ALLOWED_LOST_RESPONSES;
     S.gptp.gmCapable = true;
     S.gptp.minorVersion = PTP_GPTP_MINOR_VERSION;
+    S.gptp.pathRetain = false;
 
     memset(&S.gptp.rsync, 0, sizeof(S.gptp.rsync));
     S.gptp.rsync.domain = PTP_GPTP_RSYNC_DOMAIN;

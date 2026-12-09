@@ -359,6 +359,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.timeSource = ann.timeSource;
     B.pathTraceN = pathN;
     memcpy(B.pathTrace, path, pathN * sizeof(uint64_t));
+    B.pathTlv = (tlv != NULL);
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;

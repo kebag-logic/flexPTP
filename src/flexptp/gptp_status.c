@@ -29,18 +29,36 @@ static pthread_mutex_t sStatusLock = PTHREAD_MUTEX_INITIALIZER;
 #define STATUS_UNLOCK()
 #endif
 
+static uint16_t sKeptPathN;                          ///< entries in sKeptPath
+static uint64_t sKeptPath[PTP_GPTP_STATUS_PATH_MAX]; ///< the path last published from a path trace (host order)
+
 /**
  * The path from the grandmaster to us (IEEE 802.1AS-2020 10.3.9.23): as
  * SLAVE the selected master's Announce path trace and then us, as the
  * grandmaster us alone. Nothing while no grandmaster is known, nor as SLAVE
- * to a master whose Announce carries no path trace: that path is unknown.
+ * to a master whose Announce carries no path trace: that path is unknown,
+ * unless "ptp gptp pathretain on" keeps the path published last, as
+ * IEEE 802.1AS-2011 10.3.10.2.1 d) does.
  *
  * @param st the status being filled; its portState, gmPresent and
  *           ownIdentity are already set
  * @param bm the BMCA, whose pathTrace holds identities in wire byte order
  */
 static void publish_path(PtpGptpStatus *st, const PtpGptpBmcaState *bm) {
-    if (st->portState == PTP_BMCA_SLAVE && bm->infoValid) {
+    bool slave = (st->portState == PTP_BMCA_SLAVE && bm->infoValid);
+
+    if (slave && !bm->pathTlv && S.gptp.pathRetain) {
+        // the grandmaster's first path is us alone, as 2011's pathTrace starts
+        if (sKeptPathN == 0) {
+            sKeptPath[sKeptPathN++] = st->ownIdentity;
+        }
+
+        st->pathTraceN = sKeptPathN;
+        memcpy(st->pathTrace, sKeptPath, sKeptPathN * sizeof(uint64_t));
+        return;
+    }
+
+    if (slave) {
         for (uint16_t i = 0; i < bm->pathTraceN; i++) {
             st->pathTrace[st->pathTraceN++] = FLEXPTP_ntohll(bm->pathTrace[i]);
         }
@@ -48,6 +66,11 @@ static void publish_path(PtpGptpStatus *st, const PtpGptpBmcaState *bm) {
 
     if (st->gmPresent && (st->pathTraceN > 0 || st->gmIdentity == st->ownIdentity)) {
         st->pathTrace[st->pathTraceN++] = st->ownIdentity;
+    }
+
+    if (st->pathTraceN > 0) {
+        sKeptPathN = st->pathTraceN;
+        memcpy(sKeptPath, st->pathTrace, sKeptPathN * sizeof(uint64_t));
     }
 }
 
