@@ -19,6 +19,9 @@
 
 static PtpGptpStatus sStatus; ///< the snapshot handed out
 
+_Static_assert(PTP_GPTP_STATUS_PATH_MAX == PTP_GPTP_PATH_TRACE_MAX + 1,
+               "pathTrace holds every entry the BMCA keeps, and ours");
+
 #ifdef FLEXPTP_LINUX
 static pthread_mutex_t sStatusLock = PTHREAD_MUTEX_INITIALIZER;
 #define STATUS_LOCK() pthread_mutex_lock(&sStatusLock)
@@ -28,6 +31,28 @@ static pthread_mutex_t sStatusLock = PTHREAD_MUTEX_INITIALIZER;
 #define STATUS_LOCK()
 #define STATUS_UNLOCK()
 #endif
+
+/**
+ * The path from the grandmaster to us (IEEE 802.1AS-2020 10.3.8.23): as
+ * SLAVE the selected master's Announce path trace and then us, as the
+ * grandmaster us alone. Nothing while no grandmaster is known, nor as SLAVE
+ * to a master whose Announce carries no path trace: that path is unknown.
+ *
+ * @param st the status being filled; its portState, gmPresent and
+ *           ownIdentity are already set
+ * @param bm the BMCA, whose pathTrace holds identities in wire byte order
+ */
+static void publish_path(PtpGptpStatus *st, const PtpGptpBmcaState *bm) {
+    if (st->portState == PTP_BMCA_SLAVE && bm->infoValid) {
+        for (uint16_t i = 0; i < bm->pathTraceN; i++) {
+            st->pathTrace[st->pathTraceN++] = FLEXPTP_ntohll(bm->pathTrace[i]);
+        }
+    }
+
+    if (st->gmPresent && (st->pathTraceN > 0 || st->gmIdentity == st->ownIdentity)) {
+        st->pathTrace[st->pathTraceN++] = st->ownIdentity;
+    }
+}
 
 void ptp_gptp_publish_status(void) {
     const PtpGptpPdelayState *pd = &S.gptp.pdelay;
@@ -93,6 +118,9 @@ void ptp_gptp_publish_status(void) {
     st.rsyncDomain = S.gptp.rsync.domain;
     st.rsyncInterval_us = S.gptp.rsync.period_us;
     st.rsyncSent = S.gptp.rsync.sent;
+
+    // ---- path trace ----
+    publish_path(&st, bm);
 
     STATUS_LOCK();
     st.updates = sStatus.updates + 1;

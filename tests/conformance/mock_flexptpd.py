@@ -86,7 +86,7 @@ class Mock:
         # BMCA and slave
         self.state = stmod.LISTENING
         self.start_mono = time.monotonic()
-        self.foreign = None                     # (vector, sender PortIdentity, expires, log_ann)
+        self.foreign = None                     # (vector, sender PortIdentity, expires, log_ann, gm, path trace)
         self.last_sync = None
         self.pending_sync = {}
         self.slave_log_sync = -3
@@ -205,7 +205,7 @@ class Mock:
         expires = time.monotonic() + 3 * gptp.log_interval_s(m.hdr.log_interval)
 
         if self.foreign is None or vec <= self.foreign[0] or m.hdr.source == self.foreign[1]:
-            self.foreign = (vec, m.hdr.source, expires, m.hdr.log_interval, m.gm_identity)
+            self.foreign = (vec, m.hdr.source, expires, m.hdr.log_interval, m.gm_identity, m.path_trace or [])
 
     def on_follow_up(self, m):
         key = (m.hdr.source.clock, m.hdr.source.port, m.hdr.seq)
@@ -342,6 +342,12 @@ class Mock:
 
     # ---- status block ----
 
+    def path_trace(self) -> list:
+        """flexptpd's pathTrace: as SLAVE the master's Announce path trace then us, as MASTER us alone."""
+        if self.state == stmod.SLAVE and self.foreign is not None and self.foreign[5]:
+            return self.foreign[5][:stmod.PATH_MAX - 1] + [self.me.clock]
+        return [self.me.clock] if self.state == stmod.MASTER else []
+
     def publish(self):
         st = stmod.PtpGptpStatus()
         st.version = stmod.LAYOUT
@@ -370,6 +376,10 @@ class Mock:
         st.rsyncEnabled = self.rsync
         st.rsyncDomain = self.rsync_domain
         st.rsyncSent = self.rsync_sent
+        path = self.path_trace()
+        st.pathTraceN = len(path)
+        for i, ident in enumerate(path):
+            st.pathTrace[i] = gptp.clock_id_int(ident)
 
         size = stmod.STATUS_OFFSET + len(bytes(st))
 

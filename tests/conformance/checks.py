@@ -763,6 +763,33 @@ def g3_grandmaster(ctx: Context) -> list:
 
 # ---- G4: signaling ---------------------------------------------------------------
 
+def _path(st) -> str:
+    return "none" if st is None else "[" + ", ".join(i.hex() for i in st.path_trace) + "] " + st.state_name
+
+
+def g3_path_trace(ctx: Context) -> list:
+    """G3.6 the status block's path trace (IEEE 802.1AS-2020 10.3.8.23): as
+    grandmaster the DUT alone; as SLAVE to a grandmaster one bridge away, the
+    bridge's Announce path trace and then the DUT."""
+    ctx.responder()
+    dut = ctx.dut()
+
+    if wait_master(dut) is None:
+        return [("G3.6", False, "never MASTER alone: %r" % dut.status())]
+
+    dut_id = dut.identity()
+    st = dut.wait_status(lambda s: s.portState == MASTER and s.path_trace == [dut_id], 3.0)
+    out = [("G3.6a", st is not None, "as grandmaster: %s" % _path(dut.status()))]
+
+    tester_gm = bytes.fromhex("020000fffe0000a1")
+    bridge = bytes.fromhex("020000fffe0000b2")
+    ctx.gm(identity=bridge, gm_identity=tester_gm, steps_removed=1, path_trace=[tester_gm, bridge])
+    want = [tester_gm, bridge, dut_id]
+    st = dut.wait_status(lambda s: s.portState == SLAVE and s.path_trace == want, SLAVE_WITHIN_S)
+    out.append(("G3.6b", st is not None, "as SLAVE one bridge from the grandmaster: %s" % _path(dut.status())))
+    return out
+
+
 def _rates(ctx: Context, dut_id: bytes, seconds: float) -> dict:
     t0 = now_ns()
     time.sleep(seconds)
@@ -1006,6 +1033,7 @@ CHECKS = [
     ("g3-timeouts", g3_timeouts),
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),
+    ("g3-path-trace", g3_path_trace),
     ("g4-signaling", g4_signaling),
     ("g5-rsync-messages", g5_rsync_messages),
     ("g5-rsync-error", g5_rsync_error),

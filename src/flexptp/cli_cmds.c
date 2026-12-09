@@ -415,6 +415,10 @@ static CMD_FUNCTION(CB_gptp) {
     MSG("reverse sync   %s, domain %u, every %u us, sent %u\n",
         st.rsyncEnabled ? "on" : "off", st.rsyncDomain, (unsigned)st.rsyncInterval_us, (unsigned)st.rsyncSent);
 
+    for (unsigned i = 0; i < st.pathTraceN && i < PTP_GPTP_STATUS_PATH_MAX; i++) {
+        print_identity(i == 0 ? "path trace     " : "               ", st.pathTrace[i]);
+    }
+
     return 0;
 }
 
