@@ -3,8 +3,9 @@
 #
 # Tests of the Linux platform (the network stack driver and flexptpd).
 #
-#   make -C tests/linux check     the unit test, then the netns smoke test
-#   make -C tests/linux unit      the transmit timestamp matcher alone
+#   make -C tests/linux check     the unit tests, then the netns smoke test
+#   make -C tests/linux unit      the transmit timestamp matcher, and a negative
+#                                 link delay through the peer delay path
 #   make -C tests/linux netns     the two-daemon smoke test alone
 #
 # The netns test runs build/flexptpd at the top of the tree, built first with
@@ -20,16 +21,28 @@ CFLAGS := -std=gnu11 -O2 -Wall -Wextra -I$(TOP)/src
 
 TXTS := $(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_txts.c
 
+# the core's units on the peer delay path, built as the library is, with the
+# daemon's options (linux/flexptp_options.h)
+PDELAY_UNITS := $(addprefix $(TOP)/src/flexptp/,gptp_pdelay.c msg_utils.c timeutils.c gptp_status.c format_utils.c)
+PDELAY_FLAGS := -std=gnu11 -O2 -D_GNU_SOURCE=1 -I$(TOP)/src -I$(TOP)/linux
+
 all: check
 
 check: unit netns
 
-unit: $(O)/test_txts
+unit: $(O)/test_txts $(O)/test_pdelay_negative
 	$(O)/test_txts
+	$(O)/test_pdelay_negative
 
 $(O)/test_txts: test_txts.c $(TXTS) $(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_txts.h
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -o $@ test_txts.c $(TXTS)
+
+$(O)/test_pdelay_negative: test_pdelay_negative.c $(PDELAY_UNITS)
+	@mkdir -p $(O)/pdelay
+	cd $(O)/pdelay && $(CC) $(PDELAY_FLAGS) -c $(PDELAY_UNITS)
+	$(CC) $(PDELAY_FLAGS) -Wall -Wextra -o $@ test_pdelay_negative.c \
+		$(addprefix $(O)/pdelay/,$(notdir $(PDELAY_UNITS:.c=.o))) -lm -lpthread
 
 netns: $(BUILD)/flexptpd
 	./run-netns-smoke.sh $(BUILD)
