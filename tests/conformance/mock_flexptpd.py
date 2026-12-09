@@ -5,6 +5,7 @@
 while the daemon is being written. It follows the command-line and status
 block contract and a simplified 802.1AS end station; it is not a reference
 implementation, and passing against it proves the harness, not the standard.
+UNMODELLED lists the checks it does not model; run.py expects those to fail.
 
 usage: mock_flexptpd.py -i IF [-c CONFIG] [-s] [-O NS] [-D PPB] [-P PRIO] [-m NAME] [-q] [-v]
 """
@@ -28,6 +29,40 @@ from tester import Endpoint, now_ns                 # noqa: E402
 
 IFF_RUNNING = 0x40
 SIOCGIFFLAGS = 0x8913
+
+# The checks of daemon behaviour this double does not model, and why. Against
+# it, run.py expects exactly these to fail (XFAIL); one that passes fails the run.
+_NO_LATENCY = "ptp latency does not move its timestamps to the reference plane"
+_NO_CEASE = "no ptp gptp cease: its Pdelay_Req never stop after answers from two clock identities"
+_LATE_FOLLOW_UP = "a Follow_Up after its Sync's interval still counts as sync information"
+_AGING = "it ages Announce information on its polling period, not at the receipt timeout's instant"
+_TIME_BASE = "its gmTimeBaseIndicator stays 0 when it is grandmaster again"
+_FREQ_CHANGE = "its scaledLastGmFreqChange stays 0 when it is grandmaster again"
+_NO_DISABLED = "its port is never DISABLED: with no peer it stays LISTENING with an empty path trace"
+UNMODELLED = {
+    "G2.5a": _NO_LATENCY,
+    "G2.5b": _NO_LATENCY,
+    "G2.5c": _NO_LATENCY,
+    "G2.6b": _NO_CEASE,
+    "G2.6c": _NO_CEASE,
+    "G3.8c": "no ptp gptp minorversion: its headers always carry minorVersionPTP 1",
+    "G3.9d": "it logs no skew estimate, and the check needs one after the step",
+    "G3.12b": "no ptp gptp pathretain: an Announce without a path trace TLV empties its trace",
+    "G3.13a": _LATE_FOLLOW_UP,
+    "G3.13b": _LATE_FOLLOW_UP,
+    "G3.13c": _LATE_FOLLOW_UP,
+    "G3.14a": _AGING,
+    "G3.14c": _AGING,
+    "G3.15a": _TIME_BASE,
+    "G3.15b": _FREQ_CHANGE,
+    "G3.15c": _TIME_BASE,
+    "G3.15d": _FREQ_CHANGE,
+    "G3.15e": _TIME_BASE,
+    "G3.17": _NO_DISABLED,
+}
+UNMODELLED.update({f"G3.16-{case}-{step}": _NO_DISABLED
+                   for case in ("capable", "gm-off", "priority255", "slave-only")
+                   for step in ("startup", "loss", "link-down", "link-return")})
 
 
 def link_running(ifname: str) -> bool:
