@@ -1,9 +1,10 @@
 # flexptpd: flexPTP as a Linux daemon
 
-`flexptpd` runs flexPTP's gPTP profile on one network interface. It uses the
-kernel's hardware timestamps and the interface's PHC, or, with `-s`, software
-timestamps and a virtual clock. It publishes the port's gPTP state in
-`/dev/shm` for other processes.
+`flexptpd` runs flexPTP's gPTP profile on one network interface.
+
+It uses the kernel's hardware timestamps and the interface's PHC, or, with `-s`, software timestamps and a virtual clock.
+
+It publishes the port's gPTP state in `/dev/shm` for other processes.
 
 ## Build
 
@@ -40,9 +41,11 @@ flexptpd -i IF [-c CONFIG] [-s] [-O NS] [-D PPB] [-P PRIO] [-m NAME] [-q] [-v]
 `SIGINT` or `SIGTERM` stops the daemon within a second, exit status 0. The logs go to stdout, line-buffered,
 with colours only when stdout is a terminal.
 
-`-P` sets the policy of the main thread before any other starts, so every thread inherits it. The
-transceiver and PTP task threads are also set explicitly. Without permission (`CAP_SYS_NICE`, or an
-`RLIMIT_RTPRIO`) the daemon says so and runs at the default policy.
+`-P` sets the policy of the main thread before any other starts, so every thread inherits it.
+
+The transceiver and PTP task threads are also set explicitly.
+
+Without permission (`CAP_SYS_NICE`, or an `RLIMIT_RTPRIO`) the daemon says so and runs at the default policy.
 
 On a terminal, the CLI takes flexPTP's commands (`?` lists them) and `exit`.
 
@@ -56,25 +59,48 @@ On a terminal, the CLI takes flexPTP's commands (`?` lists them) and `exit`.
 | 8 | `uint32_t layout` | `PTP_GPTP_STATUS_VERSION` of the status below |
 | 12 | `uint32_t seq` | seqlock: odd while the status is being written |
 | 16 | `uint32_t size` | `sizeof(PtpGptpStatus)` |
-| 20 | `uint32_t _r` | 0 |
+| 20 | `_Atomic uint32_t steps` | the clock's steps, outside the seqlock: one more as a step begins, one more once it is done |
 | 24 | `PtpGptpStatus status` | `src/flexptp/gptp_status.h`, in native byte order and C alignment |
+
+Status layout 2 appends `pathTraceN` entries in `pathTrace`. They contain clockIdentity values from grandmaster first to this system last (IEEE 802.1AS-2020 10.3.9.23).
+
+As SLAVE they are the selected master's Announce path trace, then this one; as grandmaster this one alone; with no grandmaster none.
+
+A slave whose master sends no path trace TLV publishes none either.
+
+Layout 3 holds 63 entries where layout 2 held 17: a received trace of up to 62 entries, then this one.
+
+63 is the most one IEEE 1722.1-2021 GET_AS_PATH response carries.
+
+A longer trace is published as none, never cut, as 802.1AS-2020 10.3.9.23 NOTE 2 does not use a pathTrace too long for its frame.
+
+For that, `flexptp_options.h` raises `MAX_PTP_MSG_SIZE` to 572 octets, an Announce with a 63-entry trace.
+
+The library's default of 128 holds 7 entries, and the path the BMCA keeps follows from it.
 
 A reader reads `seq`, copies the status, reads `seq` again, and keeps the copy if both reads are equal
 and even (`flexptpd_shm_read()` does this). `flexptpd-status [NAME]` prints the block as `key value`
 lines.
 
-The daemon polls the core's snapshot every 20 ms and rewrites the block whenever
-`PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, about 32 times a
-second). It removes the block on a clean exit. A reader still holding a mapping of a removed block sees
-`updates` stop moving.
+`steps` counts the steps of the clock (`PTP_SET_CLOCK`, `linux_set_time()`) at the moment each happens, not with
+the status: `nsd_linux.c` calls the daemon's hook (`linux_nsd_set_step_hook()`) as a step begins and once it is
+done, so the count is odd while one is in progress. A reader that stamps with the clock, through a model of it it
+measures now and then, learns of a step at the sample it happens, with one load, and not at its next
+measurement: milan-mediad sets tu from it (IEEE 1722-2016 4.4.4.7). A flexptpd without it leaves the word 0.
+
+The daemon polls the core's snapshot every 20 ms and rewrites the block whenever `PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, 32 times a second).
+
+It removes the block on a clean exit.
+
+A reader still holding a mapping of a removed block sees `updates` stop moving.
 
 ## The Linux network stack driver
 
 `src/flexptp/port/example_netstack_drivers/nsd_linux.c`:
 
-* **Transmit timestamps** are matched to their messages by content: messageType, domainNumber and
-  sequenceId, plus the requestingPortIdentity for a Pdelay_Resp. The key is read from the frame the
-  kernel echoes on the error queue (`nsd_linux_txts.c`), so the order they arrive in does not matter.
+* **Transmit timestamps** are matched to their messages by content: messageType, domainNumber and sequenceId, plus the requestingPortIdentity for a Pdelay_Resp.
+
+  The key is read from the frame the kernel echoes on the error queue (`nsd_linux_txts.c`), so the order they arrive in does not matter.
   * A timestamp that has not come back within 20 ms (`linux_nsd_set_txts_timeout_ms()`) is reported
     lost (`ptp_transmit_timestamp_lost()`), and the core releases the message.
   * So is an event message whose `sendto()` fails, e.g. with the interface down.
@@ -90,6 +116,12 @@ second). It removes the block on a clean exit. A reader still holding a mapping 
   * The destinations are the profile's (`01:80:C2:00:00:0E` for gPTP).
   * No IPv4 address is needed.
 * **Timers** (heartbeat, auxiliary) run on `CLOCK_MONOTONIC`.
+
+Heartbeat is exactly 1/32 s: `PTP_HEARTBEAT_TICK_US` is 31250 in `flexptp_options.h`. Sync occurs every four ticks, 125 ms; Announce and Pdelay_Req every 32, one second.
+
+These match IEEE 802.1AS-2020 10.7.2.1 and 11.5.2.1 mean intervals.
+
+  A 31 ms heartbeat made them 124 ms and 992 ms.
 * **The software-timestamp mode** (`linux_nsd_set_sw_mode()`):
   * The kernel's software timestamps (`CLOCK_REALTIME`) are converted to a virtual clock,
     `v = base + (rt - t0) * (1 + (drift + tuning) / 1e9)`, before they reach the core.
@@ -100,7 +132,8 @@ second). It removes the block on a clean exit. A reader still holding a mapping 
 
 ```sh
 make -C tests/linux check      # both of the below
-make -C tests/linux unit       # the transmit timestamp matcher: out of order, duplicate, late, lost, full
+make -C tests/linux unit       # the transmit timestamp matcher: out of order, duplicate, late, lost, full;
+                               # a negative link delay: -80, -1 and 0 ns kept signed and asCapable
 make -C tests/linux netns      # two daemons over veth in unshare -rn (no root needed)
 ```
 
@@ -109,6 +142,8 @@ and drifting 20 ppm. It checks:
 
 * the roles;
 * the slave's convergence to within 100 us;
+* the status block's `steps`: the slave's lock steps its clock, counted twice, so an even count of at
+  least 2; the master's 0;
 * running without an IPv4 address;
 * idle CPU with stdin at end of file;
 * a 2 s drop of the slave's own link, where its sends fail;

@@ -4,20 +4,23 @@
 
 ![flexPTP-running-on-TM4C1294](manual/media/TIVA.gif)
 
-**flexPTP has been designed with low resource utilization in mind, the library has been ported to and tested on ARM Cortex-M4 and Cortex-M7 based microcontrollers from several vendors (e.g. STM32F4xx, STM32F7xx, STM32H7xx, TM4C1294 etc.). According to simple measurements published in several papers, with the help of the library, even low-power systems achieved a synchronization precision of tens of nanoseconds.**
+**flexPTP has been designed with low resource utilization in mind, the library has been ported to and tested on ARM Cortex-M4 and Cortex-M7 based microcontrollers from several vendors (e.g.
+
+STM32F4xx, STM32F7xx, STM32H7xx, TM4C1294 etc.).
+
+According to simple measurements published in several papers, with the help of the library, even low-power systems achieved a synchronization precision of tens of nanoseconds.**
 
 *The library is released under the MIT license with the endeavour to provide quick and compact solution for embedded time synchronization.*
 
 ## This fork: an IEEE 802.1AS end station on Linux
 
 This is Kebag-Logic's fork of [epagris/flexPTP](https://github.com/epagris/flexPTP).
-Branch `gptp` adds an IEEE 802.1AS-2020 time-aware end station on top of
-flexPTP's IEEE 1588 ordinary clock, and a Linux daemon around it. It runs the
-gPTP of the PocketBeagle 2 USB-to-Milan bridge
-([kebag-logic/ti-sitara-am65x-bsp](https://github.com/kebag-logic/ti-sitara-am65x-bsp),
-issue #19). Every other profile keeps upstream's behaviour: the 802.1AS layer
-runs only when the loaded profile is an 802.1AS one (majorSdoId 1, the
-peer-to-peer delay mechanism, 802.3), as the `gPTP` preset is.
+
+Branch `gptp` adds an IEEE 802.1AS-2020 time-aware end station on top of flexPTP's IEEE 1588 ordinary clock, and a Linux daemon around it.
+
+It runs the gPTP of the PocketBeagle 2 USB-to-Milan bridge ([kebag-logic/ti-sitara-am65x-bsp](https://github.com/kebag-logic/ti-sitara-am65x-bsp), issue #19).
+
+Other profiles retain upstream behavior. The 802.1AS layer requires majorSdoId 1, peer-to-peer delay and 802.3, as selected by the `gPTP` preset.
 
 **The 802.1AS layer** (`src/flexptp/gptp*.c`):
 
@@ -30,6 +33,8 @@ peer-to-peer delay mechanism, 802.3), as the `gPTP` preset is.
     measured rate ratio.
 - **The BMCA of a one-port end station** (clause 10): the 802.1AS priority
   vector.
+  - As grandmaster, a clock of unknown quality: clockAccuracy 0xFE and
+    offsetScaledLogVariance 0x436A (8.6.2.3, 8.6.2.4).
   - Announce with path trace; a looped path trace or stepsRemoved 255 is
     discarded.
   - The announce and sync receipt timeouts.
@@ -38,10 +43,29 @@ peer-to-peer delay mechanism, 802.3), as the `gPTP` preset is.
   - The grandmaster role only while asCapable.
 - **Signaling**: the message interval request TLV, including -128, 126 and
   127, and its flags.
-- **Reverse sync**, the egress method of Avnu's "802.1AS Recovered Clock
-  Quality Testing": the recovered clock sent back to a tester as Sync/Follow_Up
-  on a second domain, at a rate of its own (90 % of the incoming Sync interval
-  by default).
+- **Reverse sync** returns the recovered clock as Sync/Follow_Up on a second domain.
+
+  It has an independent rate, defaulting to 90% of the incoming Sync interval, for recovered-clock quality measurements.
+- **Reference-plane timestamps (8.4.3):** `ptp latency INGRESS EGRESS` corrects hardware timestamps to the medium boundary.
+
+  Egress timestamps move later by EGRESS nanoseconds; ingress timestamps move earlier by INGRESS nanoseconds. Both defaults are zero.
+
+PHY latency depends on link speed. `ptp latency INGRESS EGRESS MBPS` supplies a speed-specific pair.
+
+The unqualified pair applies at other speeds.
+
+  The Linux daemon reads the speed at each link up; a port that does not report it uses the pair without a speed.
+- **minorVersionPTP** defaults to 1 (IEEE 802.1AS-2020 10.6.2.2.3).
+
+  `ptp gptp minorversion 0` supports IEEE 802.1AS-2011 profiles, where the nibble is reserved (Milan v1.2 4.2.6).
+- **Announce without a path trace TLV:** SLAVE normally publishes no path, following IEEE 802.1AS-2020 10.3.9.23.
+
+  `ptp gptp pathretain on` instead retains the previously published path. IEEE 802.1AS-2011 10.3.10.2.1 d) copies pathTrace only from a present TLV.
+- **Multiple-responder cease:** `ptp gptp cease SECONDS` stops requesting after three consecutive Pdelay_Req each receive answers from multiple clock identities.
+
+  Requests resume after SECONDS or a link toggle. Milan v1.2 4.2.6.2.5 specifies 300 s.
+
+  0 by default: no cease.
 - **A status snapshot**, `PtpGptpStatus` (`src/flexptp/gptp_status.h`), and
   the settings in `src/flexptp/gptp_settings.h`. On the CLI they are
   `ptp gptp ...` and `ptp rsync ...`.
@@ -58,8 +82,9 @@ peer-to-peer delay mechanism, 802.3), as the `gPTP` preset is.
 
 **Tests:**
 
-- `make -C tests/linux check`: the transmit timestamp matcher, and two daemons
-  over veth through a link drop.
+- `make -C tests/linux check`: the transmit timestamp matcher, a negative
+  measured link delay (-80, -1 and 0 ns) through the peer delay path, and two
+  daemons over veth through a link drop.
 - `tests/conformance/run.sh`: the conformance suite. A Python tester plays
   grandmaster, peer, misbehaving peer and reverse-sync receiver against
   `flexptpd` in a network namespace, check by check. See
@@ -107,7 +132,7 @@ The library package ships with hardware ports for several platforms, including:
 - **MK64F**: (_lwip_)
   - Example: [NXP FRDM-K64F flexPTP demo](https://github.com/epagris/flexPTP-demo-FRDM-K64F)
 
-...and a **[Linux example](https://github.com/epagris/flexPTP-linux)** 
+...and a **[Linux example](https://github.com/epagris/flexPTP-linux)**
 
 _All above example projects use FreeRTOS and/or CMSIS OS2 except for the Linux and specific OS-less examples._
 
@@ -120,8 +145,18 @@ _All above example projects use FreeRTOS and/or CMSIS OS2 except for the Linux a
 
 Apart from the access to a working C compiler, only the following two criteria must be met to compile flexPTP:
 
-- Although, the library can operate with OS-less systems, it is recommended to use an embedded operating system to gain better control over scheduling and internal message queueing. Any embedded OS with a [CMSIS OS2](https://arm-software.github.io/CMSIS_5/RTOS2/html/index.html) wrapper is supported. Besides, [FreeRTOS](https://www.freertos.org/) API is supported out-of-the-box. As an experimental feature, Linux is also supported!
-- A compatible network stack library and target platform Ethernet driver is required. Currently [Lightweight IP](https://github.com/lwip-tcpip/lwip) (lwip) and [EtherLib](https://gitea.epagris.com/epagris/EtherLib) are supported. as an experimental feature, the POSIX socket API is also supported!
+- Although, the library can operate with OS-less systems, it is recommended to use an embedded operating system to gain better control over scheduling and internal message queueing.
+
+  Any embedded OS with a [CMSIS OS2](https://arm-software.github.io/CMSIS_5/RTOS2/html/index.html) wrapper is supported.
+
+  Besides, [FreeRTOS](https://www.freertos.org/) API is supported out-of-the-box.
+
+  As an experimental feature, Linux is also supported!
+- A compatible network stack library and target platform Ethernet driver is required.
+
+  Currently [Lightweight IP](https://github.com/lwip-tcpip/lwip) (lwip) and [EtherLib](https://gitea.epagris.com/epagris/EtherLib) are supported.
+
+  as an experimental feature, the POSIX socket API is also supported!
 
 ## Porting and options
 
@@ -129,13 +164,17 @@ For elaborate information on porting and options refer to [Porting and configura
 
 ### Network stack requirements
 
-The network stack (lwIP or EtherLib) must provide tools to communicate receive and transmit timestamps along the PTP messages. It's the developers responsibility to make the timestamps captured in the hardware available to the flexPTP module.
+The network stack (lwIP or EtherLib) must provide tools to communicate receive and transmit timestamps along the PTP messages.
+
+It's the developers responsibility to make the timestamps captured in the hardware available to the flexPTP module.
 
 For better understading how timestamps are fed into flexPTP, refer to [ptp_receive_enqueue()](https://epagris.github.io/flexPTP/task__ptp_8c.html#a73b5e9841da53dee4d9230d8a418b2ac) in [task_ptp.c](https://epagris.github.io/flexPTP/task__ptp_8c.html).
 
 #### lwIP
 
-The lwIP (up to v2.2.0) is not designed for support timestamp propagation right away. A possible workaround is the extension of the `pbuf` structure so that it can carry the timestamps and the usual packet data as well through defining the `LWIP_PBUF_CUSTOM_DATA` macro.
+The lwIP (up to v2.2.0) is not designed for support timestamp propagation right away.
+
+A possible workaround is the extension of the `pbuf` structure so that it can carry the timestamps and the usual packet data as well through defining the `LWIP_PBUF_CUSTOM_DATA` macro.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~{c}
 // Main packet buffer struct
@@ -152,7 +191,13 @@ struct pbuf {
 };
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The low level lwIP-Ethernet driver must be instrumented to communicate receive and transmit timestamps. Fortunately, developing such an extension is not that difficult, at all. As an example you can find a guide [here](https://epagris.github.io/flexPTP/_h743_ethernetif_modifications.html) that showcases our amendments to the vendor-provided `ethernetif.c` low level lwIP Ethernet driver file for the STM32H743 platform. You can also find examples on PTP-compatible lwip low-level drivers among the [example projects](#platforms-and-examples).
+The low level lwIP-Ethernet driver must be instrumented to communicate receive and transmit timestamps.
+
+Fortunately, developing such an extension is not that difficult, at all.
+
+As an example you can find a guide [here](https://epagris.github.io/flexPTP/_h743_ethernetif_modifications.html) that showcases our amendments to the vendor-provided `ethernetif.c` low level lwIP Ethernet driver file for the STM32H743 platform.
+
+You can also find examples on PTP-compatible lwip low-level drivers among the [example projects](#platforms-and-examples).
 
 #### EtherLib
 
@@ -165,7 +210,13 @@ The flexPTP library expects hardware constants and parameters as well as default
 
 ## Building
 
-The preferred and encouraged way to compile the library is to harness the built-in CMake support, although, building using any IDE is possible. The only requirement is a working a C (cross-)compiler (e.g. `arm-none-eabi-gcc`). More, detailed description on this topic: [Compiling the library](https://epagris.github.io/flexPTP/building.html).
+The preferred and encouraged way to compile the library is to harness the built-in CMake support, although, building using any IDE is possible.
+
+The only requirement is a working a C (cross-)compiler (e.g.
+
+`arm-none-eabi-gcc`).
+
+More, detailed description on this topic: [Compiling the library](https://epagris.github.io/flexPTP/building.html).
 
 ## Usage
 
@@ -175,7 +226,11 @@ The flexPTP module can be started/stopped by calling [reg_task_ptp()](https://ep
 
 ### Runtime operation
 
-The library has an extensive interface for manipulating the PTP operation mode during runtime (e.g. change profile, enable logging etc.), learn more [here](https://epagris.github.io/flexPTP/project_organization.html). The flexPTP includes a CLI interface as well, if a suitable CLI library is given, flexPTP offers the following multitude of CLI commands:
+The library has an extensive interface for manipulating the PTP operation mode during runtime (e.g.
+
+change profile, enable logging etc.), learn more [here](https://epagris.github.io/flexPTP/project_organization.html).
+
+The flexPTP includes a CLI interface as well, if a suitable CLI library is given, flexPTP offers the following multitude of CLI commands:
 
 ```
 ptp servo params [Kp Kd]                           Set or query K_p and K_d servo parameters
@@ -202,7 +257,11 @@ The library can load a previously stored or save the current configuration from 
 
 ## Performance measurements
 
-Our library achieves decent synchronization performance, usually **better than 100ns timing precision** even on low-power microcontrollers. The below measurements were made using the nowadays common gPTP (802.1AS) profile. Logs corresponding to each plot are located [here](manual/dumps/).
+Our library achieves decent synchronization performance, usually **better than 100ns timing precision** even on low-power microcontrollers.
+
+The below measurements were made using the nowadays common gPTP (802.1AS) profile.
+
+Logs corresponding to each plot are located [here](manual/dumps/).
 
 |                     TM4C1294                     |                     STM32F407                      |                     STM32H743                      |
 | :----------------------------------------------: | :------------------------------------------------: | :------------------------------------------------: |
@@ -226,7 +285,7 @@ Our library achieves decent synchronization performance, usually **better than 1
 
 - András Wiesner ([Epagris](https://github.com/epagris))
 - Tamás Kovácsházy ([khazy](https://github.com/khazy))
-  
+
 ## Contributors
 
 - [textrix](https://github.com/textrix)
