@@ -17,6 +17,7 @@
 void ptp_clear_stats() {
 	memset(&S.stats, 0, sizeof(PtpStats));
 	S.stats.filtTimeErr = 100 * PTP_ACCURACY_LIMIT_NS; // prevent strange LOCKED-UNLOCKED-LOCKED series when starting up
+	S.stats.filtAbsTimeErr = S.stats.filtTimeErr;
 }
 
 // get statistics
@@ -37,8 +38,11 @@ void ptp_collect_stats(int64_t d) {
 	y = a * y_prev + (1 - a) * d; // filtering equation
 	S.stats.filtTimeErr = y;
 
+	// A phase sign reversal can cancel the signed mean before the clock settles.
+	S.stats.filtAbsTimeErr = a * S.stats.filtAbsTimeErr + (1 - a) * fabs((double)d);
+
 	// set locked state
-	bool locked = ((fabs(S.stats.filtTimeErr) < (PTP_ACCURACY_LIMIT_NS)) && (ptp_get_current_master_clock_identity() != 0));
+	bool locked = ((S.stats.filtAbsTimeErr < PTP_ACCURACY_LIMIT_NS) && (ptp_get_current_master_clock_identity() != 0));
 
 	// print "[LOG-LCKD]" only once
 	bool lockStateChanged = (locked != S.stats.locked);
