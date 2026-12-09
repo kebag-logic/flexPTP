@@ -150,17 +150,23 @@ void ptp_gptp_sync_history_clear(void) {
 }
 
 #define PTP_GPTP_HISTORY_MIN_NS (1000000000LL) ///< the shortest span of Syncs that tells a rate: 1 s
+#define PTP_GPTP_GM_RATE_SPAN_NS (6000000000LL) ///< the span of the last Syncs the rate is fitted over: 6 s
 #define TWO_POW_41 (2199023255552.0)           ///< scaledLastGmFreqChange's scale (IEEE 802.1AS-2011 11.4.4.3.9)
 
 /**
  * The grandmaster's frequency against our oscillator at the last Sync followed, in ppb. At each Sync k the
  * grandmaster's time less our oscillator's, up to a constant, is y_k = (what the tuning added to our time since the
- * first Sync) - (our time error at k), as the time error is our time less the grandmaster's; the slope of y over our
- * time is the grandmaster's frequency against our oscillator. Two oscillators drift against each other, so that slope
- * is wanted where the grandmaster went, not on average: a least-squares parabola through all the Syncs, with our time
- * counted from the last one, has its slope there as its linear coefficient. A line through them would give the
- * slope half the span earlier, off by the drift over 16 s. The parabola's end slope carries about four times the
- * line's share of the timestamps' jitter: under 1 ppb rms with hardware timestamps.
+ * first Sync fitted) - (our time error at k), as the time error is our time less the grandmaster's; the slope of y
+ * over our time is the grandmaster's frequency against our oscillator.
+ *
+ * The slope is a least-squares line through the Syncs of the last 6 s. Two free-running oscillators do not drift
+ * smoothly: on a PocketBeagle 2 bench their relative rate moved by 5 to 15 ppb within 3 s, so no curve through a long
+ * history follows it to its end. A parabola through 32 s reported 6.5 ppb where the wire showed 12 to 18 ppb at a
+ * takeover; replayed on two held phases recorded there (tests/linux/test_gmchange.c), the 6 s line comes closer
+ * to the wire (rms 4.4 and 8.2 ppb against 4.7 and 10.8). The line gives the slope 3 s before the last Sync,
+ * which costs less than the wander it avoids. A longer span averages the timestamps' jitter better but follows the
+ * wander worse; 6 s keeps a 12 ns offset on 16 consecutive receive timestamps (2 s) under 3 ppb. This is only the
+ * rate reported in scaledLastGmFreqChange: our clock keeps its tuning when it takes over, whatever this returns.
  */
 static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
     const PtpGptpSyncHistory *h = &S.gptp.syncHist;
@@ -169,19 +175,26 @@ static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
         return false;
     }
 
-    uint16_t first = (h->next + PTP_GPTP_SYNC_HISTORY - h->n) % PTP_GPTP_SYNC_HISTORY;
     uint16_t last = (h->next + PTP_GPTP_SYNC_HISTORY - 1) % PTP_GPTP_SYNC_HISTORY;
     int64_t tLast = h->s[last].localNs;
 
-    if (tLast - h->s[first].localNs < PTP_GPTP_HISTORY_MIN_NS) {
+    // the Syncs of the last PTP_GPTP_GM_RATE_SPAN_NS, the last one included
+    uint16_t n = 1;
+    while ((n < h->n) &&
+           (tLast - h->s[(last + PTP_GPTP_SYNC_HISTORY - n) % PTP_GPTP_SYNC_HISTORY].localNs <= PTP_GPTP_GM_RATE_SPAN_NS)) {
+        n++;
+    }
+    uint16_t first = (last + PTP_GPTP_SYNC_HISTORY + 1 - n) % PTP_GPTP_SYNC_HISTORY;
+
+    if ((n < 3) || (tLast - h->s[first].localNs < PTP_GPTP_HISTORY_MIN_NS)) {
         return false;
     }
 
-    double added = 0.0;      // ns the tuning added to our time since the first Sync
-    double sumT[5] = {0.0};  // sumT[i]: the sum of tSec^i over the Syncs
-    double sumTY[3] = {0.0}; // sumTY[i]: the sum of tSec^i x yNs over the Syncs
+    double added = 0.0;      // ns the tuning added to our time since the first Sync fitted
+    double sumT[3] = {0.0};  // sumT[i]: the sum of tSec^i over the Syncs
+    double sumTY[2] = {0.0}; // sumTY[i]: the sum of tSec^i x yNs over the Syncs
 
-    for (uint16_t k = 0; k < h->n; k++) {
+    for (uint16_t k = 0; k < n; k++) {
         const PtpGptpSyncSample *sample = &h->s[(first + k) % PTP_GPTP_SYNC_HISTORY];
 
         if (k > 0) {
@@ -195,31 +208,22 @@ static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
 
         double tSec = (double)(sample->localNs - tLast) * 1e-9; // our time from the last Sync, s (<= 0)
         double yNs = added - (double)sample->errorNs;           // the grandmaster's time less our oscillator's, ns
-        double tPow = 1.0;                                       // tSec^i
 
-        for (int i = 0; i < 5; i++) {
-            sumT[i] += tPow;
-            if (i < 3) {
-                sumTY[i] += tPow * yNs;
-            }
-            tPow *= tSec;
-        }
+        sumT[0] += 1.0;
+        sumT[1] += tSec;
+        sumT[2] += tSec * tSec;
+        sumTY[0] += yNs;
+        sumTY[1] += tSec * yNs;
     }
 
-    // yNs = c0 + c1 tSec + c2 tSec^2 by the normal equations, c1 by Cramer's rule: the slope at the last Sync, in
-    // ns/s, that is ppb
-    double det = sumT[0] * (sumT[2] * sumT[4] - sumT[3] * sumT[3]) -
-                 sumT[1] * (sumT[1] * sumT[4] - sumT[3] * sumT[2]) +
-                 sumT[2] * (sumT[1] * sumT[3] - sumT[2] * sumT[2]);
-    double detSlope = sumT[0] * (sumTY[1] * sumT[4] - sumT[3] * sumTY[2]) -
-                      sumTY[0] * (sumT[1] * sumT[4] - sumT[3] * sumT[2]) +
-                      sumT[2] * (sumT[1] * sumTY[2] - sumTY[1] * sumT[2]);
+    // yNs = c0 + c1 tSec by the normal equations: c1 is the slope, in ns/s, that is ppb
+    double det = sumT[0] * sumT[2] - sumT[1] * sumT[1];
 
     if (det <= 0.0) {
         return false;
     }
 
-    *pPpb = detSlope / det;
+    *pPpb = (sumT[0] * sumTY[1] - sumT[1] * sumTY[0]) / det;
     *pLastErrorNs = h->s[last].errorNs;
 
     return true;

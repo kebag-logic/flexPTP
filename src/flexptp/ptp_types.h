@@ -657,7 +657,7 @@ typedef struct {
 } PtpGptpRsyncState;
 
 #ifndef PTP_GPTP_SYNC_HISTORY
-#define PTP_GPTP_SYNC_HISTORY (256) ///< Syncs kept: 32 s at 125 ms (the line's error falls as the span^1.5)
+#define PTP_GPTP_SYNC_HISTORY (256) ///< Syncs kept: the 6 s the grandmaster's rate is fitted over, at intervals down to 31.25 ms
 #endif
 
 /**
