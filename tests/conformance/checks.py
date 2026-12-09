@@ -21,7 +21,7 @@ from typing import Callable, Optional
 
 import gptp
 from dut import Dut
-from status import MASTER, SLAVE, LISTENING
+from status import MASTER, SLAVE, LISTENING, DISABLED
 from tester import (Endpoint, GrandMaster, PdelayInitiator, PdelayResponder,
                     ReverseSyncReceiver, intervals, median, now_ns, send_signaling, slope)
 
@@ -1251,6 +1251,115 @@ def _path(st) -> str:
     return "none" if st is None else "[" + ", ".join(i.hex() for i in st.path_trace) + "] " + st.state_name
 
 
+def g3_isolated_clock(ctx: Context) -> list:
+    """G3.16 system GM selection survives a disabled physical port.
+
+    IEEE 802.1AS-2011 10.3.12.1.4 b), g), i): select the system vector
+    without a peer, retaining the physical port's DisabledPort role.
+    """
+    out = []
+    variants = (("capable", [], True),
+                ("gm-off", ["ptp gptp gmcapable off"], False),
+                ("priority255", ["ptp priority 255 248"], False),
+                ("slave-only", ["ptp pflags 2"], False))
+    for name, config, capable in variants:
+        dut = ctx.dut(config)
+        dut_id = dut.identity()
+
+        def isolated(st):
+            return (st.portState == DISABLED and not st.asCapable
+                    and bool(st.gmPresent) == capable
+                    and st.gm_identity == (dut_id if capable else bytes(8))
+                    and st.path_trace == ([dut_id] if capable else []))
+
+        st = dut.wait_status(isolated, 2.0)
+        out.append(("G3.16-" + name + "-startup", st is not None,
+                    "no responder: " + _path(dut.status())))
+        start = now_ns()
+        time.sleep(1.0)
+        sent = ctx.dut_frames(dut_id, types=(gptp.SYNC, gptp.FOLLOW_UP, gptp.ANNOUNCE),
+                              since=start, domain=0)
+        out.append(("G3.16-" + name + "-silent", not sent,
+                    "%d master messages without asCapable" % len(sent)))
+
+        resp = ctx.responder()
+        gm = ctx.gm()
+        st = wait_slave_to(dut, gm.identity)
+        out.append(("G3.16-" + name + "-peer", st is not None,
+                    "better peer: " + _path(dut.status())))
+        # Lose asCapable while Ethernet remains up and Announce still arrives.
+        resp.extra_delay_ns = 2 * VETH_NBTHRESH_NS
+        st = dut.wait_status(isolated, ASCAP_DROP_WITHIN_S)
+        out.append(("G3.16-" + name + "-loss", st is not None,
+                    "peer delay above threshold: " + _path(dut.status())))
+        time.sleep(0.3)
+        start = now_ns()
+        time.sleep(1.0)
+        sent = ctx.dut_frames(dut_id, types=(gptp.SYNC, gptp.FOLLOW_UP, gptp.ANNOUNCE),
+                              since=start, domain=0)
+        out.append(("G3.16-" + name + "-loss-silent", not sent,
+                    "%d master messages after asCapable loss" % len(sent)))
+        resp.extra_delay_ns = 0
+        st = wait_slave_to(dut, gm.identity)
+        out.append(("G3.16-" + name + "-return", st is not None,
+                    "peer restored: " + _path(dut.status())))
+        gm.stop()
+        resp.stop()
+        ctx.tester_link(False)
+        try:
+            st = dut.wait_status(lambda x: not x.linkUp and isolated(x), 3.0)
+            out.append(("G3.16-" + name + "-link-down", st is not None,
+                        "link down: " + _path(dut.status())))
+        finally:
+            ctx.tester_link(True)
+        st = dut.wait_status(lambda x: x.linkUp and isolated(x), 3.0)
+        out.append(("G3.16-" + name + "-link-return", st is not None,
+                    "link restored without peer: " + _path(dut.status())))
+        dut.stop()
+    return out
+
+
+def g3_isolated_time_base(ctx: Context) -> list:
+    """G3.17 a peer loss changes our time base once, even through DISABLED."""
+    resp = ctx.responder()
+    dut = ctx.dut()
+    if wait_master(dut) is None:
+        return [("G3.17", False, "never MASTER alone")]
+    dut_id = dut.identity()
+    start = now_ns()
+    time.sleep(1.0)
+    before = {i.gm_time_base_indicator for i in _fu_infos(ctx, dut_id, start, now_ns())}
+    gm = ctx.gm()
+    if wait_slave_to(dut, gm.identity) is None:
+        return [("G3.17", False, "never SLAVE to peer")]
+    time.sleep(1.0)
+    resp.extra_delay_ns = 2 * VETH_NBTHRESH_NS
+    if dut.wait_status(lambda st: st.portState == DISABLED, ASCAP_DROP_WITHIN_S) is None:
+        return [("G3.17", False, "never DISABLED after peer loss")]
+    gm.stop()
+    resp.extra_delay_ns = 0
+    if wait_master(dut) is None:
+        return [("G3.17", False, "never MASTER after peer loss")]
+    start = now_ns()
+    time.sleep(1.0)
+    after = {i.gm_time_base_indicator for i in _fu_infos(ctx, dut_id, start, now_ns())}
+    want = {(value + 1) & 0xffff for value in before}
+    out = [("G3.17a", len(before) == 1 and after == want,
+            "Follow_Up time base %s before, %s after peer loss, expected %s" % (before, after, want))]
+    ctx.tester_link(False)
+    try:
+        down = dut.wait_status(lambda st: not st.linkUp, 3.0)
+    finally:
+        ctx.tester_link(True)
+    ready = wait_master(dut)
+    start = now_ns()
+    time.sleep(1.0)
+    again = {i.gm_time_base_indicator for i in _fu_infos(ctx, dut_id, start, now_ns())}
+    out.append(("G3.17b", down is not None and ready is not None and bool(after) and again == after,
+                "local GM through link flap: time base %s then %s" % (after, again)))
+    return out
+
+
 def g3_path_trace(ctx: Context) -> list:
     """G3.6 the status block's path trace (IEEE 802.1AS-2020 10.3.9.23): as
     grandmaster the DUT alone; as SLAVE to a grandmaster one bridge away, the
@@ -1794,6 +1903,8 @@ CHECKS = [
     ("g3-mean-intervals", g3_mean_intervals),
     ("g3-header-quality", g3_header_quality),
     ("g3-gm-timescale", g3_gm_timescale),
+    ("g3-isolated-clock", g3_isolated_clock),
+    ("g3-isolated-time-base", g3_isolated_time_base),
     ("g3-path-trace", g3_path_trace),
     ("g3-path-retain", g3_path_retain),
     ("g4-signaling", g4_signaling),

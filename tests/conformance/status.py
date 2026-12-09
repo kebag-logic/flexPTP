@@ -46,6 +46,7 @@ PORT_STATES = {
 MASTER = 3
 SLAVE = 4
 LISTENING = 1
+DISABLED = 8
 
 
 class PtpGptpStatus(ctypes.Structure):

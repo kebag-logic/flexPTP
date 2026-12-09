@@ -11,6 +11,9 @@
 //   LISTENING  otherwise, and for announceReceiptTimeout after the port comes
 //              up, before it takes the grandmaster role.
 //
+// A disabled physical port does not remove a grandmaster-capable local
+// clock from system GM selection (IEEE 802.1AS-2011 10.3.12.1.4 b), g), i)).
+//
 // The master information ages out on announceReceiptTimeout or
 // syncReceiptTimeout. Sync and Follow_Up count only from the port that sent
 // the selected Announce.
@@ -127,6 +130,11 @@ static uint32_t listen_ticks(void) {
 
 static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
     if (gm != B.gmIdentity) {
+        // Taking over a received time base also happens with a disabled port.
+        // Update once here, not again when that physical port becomes MASTER.
+        if (B.gmIdentity != 0 && gm == S.hwoptions.clockIdentity) {
+            ptp_gptp_new_time_base();
+        }
         B.gmIdentity = gm;
         B.gmChanges++;
 
@@ -186,7 +194,8 @@ void ptp_gptp_bmca_reselect(void) {
         B.listenTmr = 0;
     }
 
-    // the grandmaster this role implies
+    // System GM selection is independent of the physical port role.
+    // Without usable received information, the local vector remains eligible.
     switch (state) {
     case PTP_BMCA_SLAVE:
         set_grandmaster(B.master.gmIdentity, &B.master);
@@ -195,7 +204,11 @@ void ptp_gptp_bmca_reselect(void) {
         set_grandmaster(own.gmIdentity, &own);
         break;
     default:
-        set_grandmaster(0, NULL);
+        if (gm_capable()) {
+            set_grandmaster(own.gmIdentity, &own);
+        } else {
+            set_grandmaster(0, NULL);
+        }
         break;
     }
 

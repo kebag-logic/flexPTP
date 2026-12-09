@@ -77,10 +77,8 @@ void ptp_gptp_set_port_state(PtpBmcaFsmState state) {
     // message received after it can make it a SlavePort again (IEEE 802.1AS-2011 10.3.12 Figure 10-15: TRANSMIT_ANNOUNCE
     // on newInfo of a MasterPort, not only at announceSendTime). The core's handling of the MASTER event takes it, also
     // when the port has already turned SlavePort again by then.
-    // A grandmaster we followed went away and we provide the time now: our time base changed.
     if ((S.bmca.state == PTP_BMCA_SLAVE) && (state == PTP_BMCA_MASTER)) {
         S.gptp.announceAtOnce = true;
-        ptp_gptp_new_time_base();
     }
 
     // a slave's Syncs tell the rate of the grandmaster it follows now, not of one before
