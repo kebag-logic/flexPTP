@@ -11,6 +11,7 @@
 #include "ptp_defs.h"
 #include "ptp_types.h"
 #include "settings_interface.h"
+#include "timeutils.h"
 
 #include <flexptp_options.h>
 #include <time.h>
@@ -553,6 +554,21 @@ bool ptp_event_enqueue(const PtpCoreEvent *event) {
     return ok;
 }
 
+/**
+ * Move a timestamp from where the hardware took it to the reference plane (IEEE 802.1AS-2011 8.4.3, its NOTE 2):
+ * egressTimestamp = egressMeasuredTimestamp + egressLatency, ingressTimestamp = ingressMeasuredTimestamp -
+ * ingressLatency. A zero timestamp, a message's without one, stays zero.
+ */
+static void to_reference_plane(TimestampI *pTs, int32_t latency_ns) {
+    if ((latency_ns == 0) || ((pTs->sec == 0) && (pTs->nanosec == 0))) {
+        return;
+    }
+
+    TimestampI l;
+    nsToTsI(&l, latency_ns);
+    addTime(pTs, pTs, &l);
+}
+
 // put ptp message onto processing queue
 void ptp_receive_enqueue(const void *pPayload, uint32_t len, uint32_t ts_sec, uint32_t ts_ns, int tp) {
     // only consider messages received on the matching transport layer
@@ -907,9 +923,10 @@ fifo_pop(&sNotificationFIFO, &notification);
                 CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
                 CLILOG(S.logging.info, "Transmit timestamp lost (%u), message released.\n", ts.uid);
             } else if (pRawMsg != NULL) {
-                // insert the timestamp
+                // insert the timestamp, moved from where it was taken to the reference plane
                 pRawMsg->ts.sec = ts.seconds;
                 pRawMsg->ts.nanosec = ts.nanoseconds;
+                to_reference_plane(&pRawMsg->ts, S.hwoptions.egressLatency_ns);
 
                 // set the 'sent' flag
                 msgb_set_sent(&sRawTxMsgBuf, pRawMsg);
@@ -981,6 +998,9 @@ fifo_pop(&sNotificationFIFO, &notification);
             // fetch message
             RawPtpMessage *pRawMsg = msgb_get_by_uid(&sRawRxMsgBuf, uid);
             if (pRawMsg != NULL) {
+                // the timestamp, moved from where it was taken to the reference plane
+                to_reference_plane(&pRawMsg->ts, -S.hwoptions.ingressLatency_ns);
+
                 // process packet
                 ptp_process_packet(pRawMsg);
 

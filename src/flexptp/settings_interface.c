@@ -21,6 +21,16 @@ int32_t ptp_get_clock_offset() {
     return nsI(&S.hwoptions.offset);
 }
 
+void ptp_set_latency(int32_t ingress_ns, int32_t egress_ns) {
+    S.hwoptions.ingressLatency_ns = ingress_ns;
+    S.hwoptions.egressLatency_ns = egress_ns;
+}
+
+void ptp_get_latency(int32_t *pIngress_ns, int32_t *pEgress_ns) {
+    *pIngress_ns = S.hwoptions.ingressLatency_ns;
+    *pEgress_ns = S.hwoptions.egressLatency_ns;
+}
+
 void ptp_prefer_master_clock(uint64_t clockId) {
     S.bmca.preventMasterSwitchOver = true;
     S.bmca.masterProps.grandmasterClockIdentity = clockId;

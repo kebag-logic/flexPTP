@@ -34,6 +34,22 @@ void ptp_set_clock_offset(int32_t offset); // set clock offset in nanoseconds
 int32_t ptp_get_clock_offset();
 
 /**
+ * Set the latencies between the timestamp measurement plane and the reference plane, the boundary between the port
+ * and the medium (IEEE 802.1AS-2011 8.4.3, its NOTE 2): every egress timestamp is taken egress_ns later, and every
+ * ingress timestamp ingress_ns earlier. 0 and 0 (the default) take the timestamps as the hardware gives them.
+ *
+ * @param ingress_ns ingressLatency in nanoseconds
+ * @param egress_ns egressLatency in nanoseconds
+ */
+void ptp_set_latency(int32_t ingress_ns, int32_t egress_ns);
+
+/**
+ * @param pIngress_ns ingressLatency in nanoseconds
+ * @param pEgress_ns egressLatency in nanoseconds
+ */
+void ptp_get_latency(int32_t *pIngress_ns, int32_t *pEgress_ns);
+
+/**
  * Make the PTP engine to expect messages from a particular master.
  * 
  * @param clockId clock ID of the master we want to follow

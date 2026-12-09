@@ -340,6 +340,64 @@ def g2_rate_delay(ctx: Context) -> list:
     return out
 
 
+LATENCY_NS = 40_000                     # large against veth's jitter, so a shift of half of it stands out
+LATENCY_TOL_NS = 5_000
+
+
+def _settled(dut: Dut, gm_id: bytes) -> Optional[tuple]:
+    """(median meanLinkDelay, median clock error) of a DUT once it is a settled slave of the tester, or None."""
+    if wait_slave_to(dut, gm_id) is None:
+        return None
+
+    time.sleep(12.0)
+    since = time.monotonic()
+    mlds = []
+
+    while time.monotonic() < since + 4.0:
+        mlds.append(dut.status().meanLinkDelay_ns)
+        time.sleep(0.2)
+
+    errs = dut.vclock_errors(since)
+    return (median(mlds), median(errs)) if errs else None
+
+
+def g2_latency(ctx: Context) -> list:
+    """G2.5 the timestamps at the reference plane (IEEE 802.1AS-2011 8.4.3, its NOTE 2): with "ptp latency INGRESS
+    EGRESS" the egress timestamps are taken that much later and the ingress ones that much earlier. Against the same
+    DUT without them, its meanLinkDelay is (ingress + egress) / 2 less, and as a slave its clock settles
+    (ingress - egress) / 2 from the grandmaster's:
+    a: ingress 40 us: meanLinkDelay 20 us less, the clock 20 us ahead;
+    b: egress 40 us: meanLinkDelay 20 us less, the clock 20 us behind."""
+    ctx.responder()
+    gm = ctx.gm()
+    seen = {}
+
+    for name, config in (("base", []), ("G2.5a", ["ptp latency %d 0" % LATENCY_NS]),
+                         ("G2.5b", ["ptp latency 0 %d" % LATENCY_NS])):
+        dut = ctx.dut(config, offset_ns=0, drift_ppb=0)
+        seen[name] = _settled(dut, gm.identity)
+        dut.stop()
+
+    if seen["base"] is None:
+        return [("G2.5", False, "never a settled slave without latencies")]
+
+    mld0, err0 = seen["base"]
+    out = []
+
+    for name, sign in (("G2.5a", 1), ("G2.5b", -1)):
+        if seen[name] is None:
+            out.append((name, False, "never a settled slave"))
+            continue
+
+        d_mld = seen[name][0] - mld0
+        d_err = seen[name][1] - err0
+        ok = abs(d_mld + LATENCY_NS / 2) <= LATENCY_TOL_NS and abs(d_err - sign * LATENCY_NS / 2) <= LATENCY_TOL_NS
+        out.append((name, ok, "meanLinkDelay %+d ns (expected %+d), clock error %+d ns (expected %+d), against %d ns and %d ns" % (
+            d_mld, -LATENCY_NS // 2, d_err, sign * LATENCY_NS // 2, mld0, err0)))
+
+    return out
+
+
 def _ascap_cycle(dut: Dut, cause: Callable, cure: Callable, drop_within: float) -> tuple:
     """(dropped after s, back after s): asCapable goes away with cause(), returns with cure()."""
     t0 = time.monotonic()
@@ -1247,6 +1305,7 @@ CHECKS = [
     ("g1-daemon", g1_daemon),
     ("g2-cadence", g2_cadence),
     ("g2-rate-delay", g2_rate_delay),
+    ("g2-latency", g2_latency),
     ("g2-ascapable", g2_ascapable),
     ("g2-responder", g2_responder),
     ("g3-bmca", g3_bmca),

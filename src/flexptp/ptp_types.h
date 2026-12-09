@@ -682,6 +682,8 @@ typedef struct {
 
     struct {
         TimestampI offset;      ///< PPS signal offset
+        int32_t ingressLatency_ns; ///< reference plane to the ingress timestamp point (IEEE 802.1AS-2011 8.4.3)
+        int32_t egressLatency_ns;  ///< egress timestamp point to the reference plane (IEEE 802.1AS-2011 8.4.3)
         uint64_t clockIdentity; ///< clockIdentity calculated from MAC address
     } hwoptions;                ///< Hardware options
 

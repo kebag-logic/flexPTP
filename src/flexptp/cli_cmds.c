@@ -41,6 +41,19 @@ static CMD_FUNCTION(CB_offset) {
     return 0;
 }
 
+static CMD_FUNCTION(CB_latency) {
+    if (argc == 2) {
+        ptp_set_latency(atoi(ppArgs[0]), atoi(ppArgs[1]));
+    } else if (argc != 0) {
+        return -1;
+    }
+
+    int32_t ingress, egress;
+    ptp_get_latency(&ingress, &egress);
+    MSG("> ingressLatency %d ns, egressLatency %d ns\n", ingress, egress);
+    return 0;
+}
+
 static CMD_FUNCTION(CB_log) {
     bool logEn = false;
 
@@ -464,6 +477,7 @@ static CMD_FUNCTION(CB_rsync) {
 enum PTP_CMD_IDS {
     CMD_RESET,
     CMD_OFFSET,
+    CMD_LATENCY,
     CMD_LOG,
     CMD_TIME,
     CMD_MASTER,
@@ -494,6 +508,7 @@ void ptp_register_cli_commands() {
 #ifdef CLI_REG_CMD
     sCmds[CMD_RESET] = CLI_REG_CMD("ptp reset \t\t\tReset PTP subsystem", 2, 0, CB_reset);
     sCmds[CMD_OFFSET] = CLI_REG_CMD("ptp servo offset [offset_ns] \t\t\tSet or query clock offset", 3, 0, CB_offset);
+    sCmds[CMD_LATENCY] = CLI_REG_CMD("ptp latency [<ingress_ns> <egress_ns>] \t\t\tSet or query the timestamps' latencies to the reference plane", 2, 0, CB_latency);
     sCmds[CMD_LOG] = CLI_REG_CMD("ptp log {def|corr|ts|info|locked|bmca|logid} {on|off} \t\t\tTurn on or off logging", 2, 2, CB_log);
     sCmds[CMD_TIME] = CLI_REG_CMD("time [ns] \t\t\tPrint time", 1, 0, CB_time);
     sCmds[CMD_MASTER] = CLI_REG_CMD("ptp master [[un]prefer] [clockid] \t\t\tMaster clock settings", 2, 0, CB_master);
