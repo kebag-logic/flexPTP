@@ -140,11 +140,14 @@ void ptp_gptp_sync_history_clear(void) {
 #define TWO_POW_41 (2199023255552.0)           ///< scaledLastGmFreqChange's scale (IEEE 802.1AS-2011 11.4.4.3.9)
 
 /**
- * The grandmaster's frequency against our oscillator, in ppb, from the Syncs followed. At each Sync k the
+ * The grandmaster's frequency against our oscillator at the last Sync followed, in ppb. At each Sync k the
  * grandmaster's time less our oscillator's, up to a constant, is y_k = (what the tuning added to our time since the
  * first Sync) - (our time error at k), as the time error is our time less the grandmaster's; the slope of y over our
- * time is the grandmaster's frequency against our oscillator. A least-squares line through all the Syncs, so the
- * timestamps' jitter enters little.
+ * time is the grandmaster's frequency against our oscillator. Two oscillators drift against each other, so that slope
+ * is wanted where the grandmaster went, not on average: a least-squares parabola through all the Syncs, with our time
+ * counted from the last one, has its slope there as its linear coefficient. A line through them would give the
+ * slope half the span earlier, off by the drift over 16 s. The parabola's end slope carries about four times the
+ * line's share of the timestamps' jitter: under 1 ppb rms with hardware timestamps.
  */
 static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
     const PtpGptpSyncHistory *h = &S.gptp.syncHist;
@@ -155,40 +158,51 @@ static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
 
     uint16_t first = (h->next + PTP_GPTP_SYNC_HISTORY - h->n) % PTP_GPTP_SYNC_HISTORY;
     uint16_t last = (h->next + PTP_GPTP_SYNC_HISTORY - 1) % PTP_GPTP_SYNC_HISTORY;
-    int64_t t0 = h->s[first].localNs;
+    int64_t tLast = h->s[last].localNs;
 
-    if (h->s[last].localNs - t0 < PTP_GPTP_HISTORY_MIN_NS) {
+    if (tLast - h->s[first].localNs < PTP_GPTP_HISTORY_MIN_NS) {
         return false;
     }
 
-    double added = 0.0; // ns the tuning added to our time since the first Sync
-    double sum_time_ns = 0.0, sum_phase_ns = 0.0, sum_time_squared = 0.0, sum_time_phase = 0.0;
+    double added = 0.0;      // ns the tuning added to our time since the first Sync
+    double sumT[5] = {0.0};  // sumT[i]: the sum of tSec^i over the Syncs
+    double sumTY[3] = {0.0}; // sumTY[i]: the sum of tSec^i x yNs over the Syncs
 
     for (uint16_t k = 0; k < h->n; k++) {
-        const PtpGptpSyncSample *a = &h->s[(first + k) % PTP_GPTP_SYNC_HISTORY];
+        const PtpGptpSyncSample *sample = &h->s[(first + k) % PTP_GPTP_SYNC_HISTORY];
 
         if (k > 0) {
-            const PtpGptpSyncSample *p = &h->s[(first + k - 1) % PTP_GPTP_SYNC_HISTORY];
-            added += p->tuningPpb * 1e-9 * (double)(a->localNs - p->localNs);
+            const PtpGptpSyncSample *prev = &h->s[(first + k - 1) % PTP_GPTP_SYNC_HISTORY];
+            added += prev->tuningPpb * 1e-9 * (double)(sample->localNs - prev->localNs);
         }
 
-        double sample_time_ns = (double)(a->localNs - t0);
-        double sample_phase_ns = added - (double)a->errorNs;
+        double tSec = (double)(sample->localNs - tLast) * 1e-9; // our time from the last Sync, s (<= 0)
+        double yNs = added - (double)sample->errorNs;           // the grandmaster's time less our oscillator's, ns
+        double tPow = 1.0;                                       // tSec^i
 
-        sum_time_ns += sample_time_ns;
-        sum_phase_ns += sample_phase_ns;
-        sum_time_squared += sample_time_ns * sample_time_ns;
-        sum_time_phase += sample_time_ns * sample_phase_ns;
+        for (int i = 0; i < 5; i++) {
+            sumT[i] += tPow;
+            if (i < 3) {
+                sumTY[i] += tPow * yNs;
+            }
+            tPow *= tSec;
+        }
     }
 
-    double n = (double)h->n;
-    double den = n * sum_time_squared - sum_time_ns * sum_time_ns;
+    // yNs = c0 + c1 tSec + c2 tSec^2 by the normal equations, c1 by Cramer's rule: the slope at the last Sync, in
+    // ns/s, that is ppb
+    double det = sumT[0] * (sumT[2] * sumT[4] - sumT[3] * sumT[3]) -
+                 sumT[1] * (sumT[1] * sumT[4] - sumT[3] * sumT[2]) +
+                 sumT[2] * (sumT[1] * sumT[3] - sumT[2] * sumT[2]);
+    double detSlope = sumT[0] * (sumTY[1] * sumT[4] - sumT[3] * sumTY[2]) -
+                      sumTY[0] * (sumT[1] * sumT[4] - sumT[3] * sumT[2]) +
+                      sumT[2] * (sumT[1] * sumTY[2] - sumTY[1] * sumT[2]);
 
-    if (den <= 0.0) {
+    if (det <= 0.0) {
         return false;
     }
 
-    *pPpb = (n * sum_time_phase - sum_time_ns * sum_phase_ns) / den * 1e9;
+    *pPpb = detSlope / det;
     *pLastErrorNs = h->s[last].errorNs;
 
     return true;

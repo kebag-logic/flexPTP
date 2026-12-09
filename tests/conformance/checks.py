@@ -941,13 +941,18 @@ def g3_aging_instant(ctx: Context) -> list:
 # frequency of its time against the grandmaster's it followed, scaledLastGmFreqChange = 2^41 x (rate ratio - 1)
 # (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 10.2.2.1.8-10.2.2.1.10, 11.4.4.3.7-11.4.4.3.9; the bench's
 # grandmaster change). The rate ratio is exact here: the DUT's virtual clock runs at its drift plus its tuning from
-# CLOCK_REALTIME (its status block holds the tuning it keeps as grandmaster), the tester's grandmaster at rate_ppb.
+# CLOCK_REALTIME (its status block holds the tuning it keeps as grandmaster), the tester's grandmaster at rate_ppb,
+# moving by drift_ppb_s every second, so its rate at the moment it stops is the one to count from.
 GM_CHANGE_DRIFT_PPB = 20000      # the DUT's own oscillator, 20 ppm fast
 GM_CHANGE_RATE_PPB = 10000       # the tester's grandmaster time, 10 ppm fast
 GM_CHANGE_TOL = 0.5              # the bench's tolerance on the frequency change
-GM_CHANGE_HOST_PPB = 30.0        # below it, an absolute 30 ppb: this host's software timestamps (the line's error
-                                 # measured up to 20 ppb with five runs at once)
+GM_CHANGE_HOST_PPB = 100.0       # below it, an absolute 100 ppb: this host's software timestamps put the DUT's time
+                                 # errors 0.4 to 0.8 us rms about the curve it fits, and the slope at the curve's
+                                 # end carries 27 ppb rms of that (30 runs, the largest 64 ppb), so 100 ppb is
+                                 # about 3.7 times that spread; a rate averaged over the Syncs kept errs 300 ppb
+                                 # and more in G3.15f
 GM_CHANGE_SLAVE_S = 33.0         # SLAVE as long as on the bench (3 s, then 30 s silent): the DUT's 32 s of Syncs
+GM_CHANGE_DRIFTING_PPB_S = 20.0  # G3.15e/f: the grandmaster's rate moves 20 ppb a second, 660 ppb over the 33 s
 
 
 def _fu_infos(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
@@ -955,35 +960,37 @@ def _fu_infos(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
     return [c.msg.info for c in caps if getattr(c.msg, "info", None) is not None]
 
 
-def g3_gm_change(ctx: Context) -> list:
+def g3_gm_change(ctx: Context, gm_rate_ppb: int = GM_CHANGE_RATE_PPB, fu_delay_s: float = 0.0,
+                 drift_ppb_s: float = 0.0, rel_tol: float = GM_CHANGE_TOL,
+                 ids: tuple = ("G3.15", "G3.15a", "G3.15b")) -> list:
     """G3.15a/b grandmaster alone, then SLAVE of the tester's grandmaster (its time 10 ppm fast) for 33 s, then that
     grandmaster stops: as grandmaster again the DUT's Follow_Up TLV carries one gmTimeBaseIndicator, none it carried
-    before (a), and scaledLastGmFreqChange within 50 % (or 30 ppb) of 2^41 x (its time's rate / the grandmaster's - 1)
-    (b) (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7, 11.4.4.3.9). The 30 ppb is this host's: its software
-    timestamps put the DUT's time errors 0.4 to 0.8 us rms about the line it fits, with bursts under load; the
-    board's hardware timestamps, tens of ns, leave the bench's 50 %."""
+    before (a), and scaledLastGmFreqChange within 50 % (or 100 ppb) of 2^41 x (its time's rate / the grandmaster's -
+    1) (b) (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7, 11.4.4.3.9). The 100 ppb is this host's
+    (GM_CHANGE_HOST_PPB); the board's hardware timestamps, tens of ns, leave the bench's 50 %."""
     ctx.responder()
     dut = ctx.dut(drift_ppb=GM_CHANGE_DRIFT_PPB)
 
     if wait_master(dut) is None:
-        return [("G3.15", False, "never MASTER alone: %r" % dut.status())]
+        return [(ids[0], False, "never MASTER alone: %r" % dut.status())]
 
     dut_id = dut.identity()
     t0 = now_ns()
     time.sleep(3.0)
     before = _fu_infos(ctx, dut_id, t0, now_ns())
 
-    gm = ctx.gm(rate_ppb=GM_CHANGE_RATE_PPB)
+    gm = ctx.gm(rate_ppb=gm_rate_ppb, fu_delay_s=fu_delay_s, drift_ppb_s=drift_ppb_s)
 
     if wait_slave_to(dut, gm.identity) is None:
-        return [("G3.15", False, "never SLAVE to the tester: %r" % dut.status())]
+        return [(ids[0], False, "never SLAVE to the tester: %r" % dut.status())]
 
     time.sleep(GM_CHANGE_SLAVE_S)
     gm.send_announce = False
     gm.send_sync = False
+    gm_ppb = gm.rate_at(time.time_ns())
 
     if dut.wait_status(is_state(MASTER), ANNOUNCE_TIMEOUT_S[1] + 2) is None:
-        return [("G3.15", False, "never MASTER again: %r" % dut.status())]
+        return [(ids[0], False, "never MASTER again: %r" % dut.status())]
 
     t1 = now_ns()
     time.sleep(3.0)
@@ -993,18 +1000,38 @@ def g3_gm_change(ctx: Context) -> list:
     tb, ta = sorted({i.gm_time_base_indicator for i in before}), sorted({i.gm_time_base_indicator for i in after})
     fa = sorted({i.scaled_last_gm_freq_change for i in after})
     ok_a = bool(before) and len(ta) == 1 and not (set(ta) & set(tb))
-    out = [("G3.15a", ok_a, "gmTimeBaseIndicator %s before (%d Follow_Ups), %s as grandmaster again (%d)" % (
+    out = [(ids[1], ok_a, "gmTimeBaseIndicator %s before (%d Follow_Ups), %s as grandmaster again (%d)" % (
         tb, len(before), ta, len(after)))]
 
     ours = 1.0 + (GM_CHANGE_DRIFT_PPB + st.tuning_ppb) * 1e-9
-    theirs = 1.0 + GM_CHANGE_RATE_PPB * 1e-9
+    theirs = 1.0 + gm_ppb * 1e-9
     expected = 2.0 ** 41 * (ours / theirs - 1.0)
-    tol = max(GM_CHANGE_TOL * abs(expected), 2.0 ** 41 * GM_CHANGE_HOST_PPB * 1e-9)
+    tol = max(rel_tol * abs(expected), 2.0 ** 41 * GM_CHANGE_HOST_PPB * 1e-9)
     ok_b = len(fa) == 1 and abs(fa[0] - expected) <= tol
-    out.append(("G3.15b", ok_b, "scaledLastGmFreqChange %s, expected %.0f +/- %.0f (tuning kept %.3f ppb, drift %d ppb,"
-                " the grandmaster %+d ppb)" % (fa, expected, tol, st.tuning_ppb, GM_CHANGE_DRIFT_PPB,
-                                               GM_CHANGE_RATE_PPB)))
+    out.append((ids[2], ok_b, "scaledLastGmFreqChange %s, expected %.0f +/- %.0f (tuning kept %.3f ppb, the DUT's"
+                " oscillator %+d ppb,"
+                " the grandmaster %+.1f ppb as it stopped)" % (fa, expected, tol, st.tuning_ppb, GM_CHANGE_DRIFT_PPB,
+                                                              gm_ppb)))
     return out
+
+
+def g3_gm_change_late_follow_up(ctx: Context) -> list:
+    """G3.15c/d G3.15 with each Follow_Up 100 ms after its Sync, the grandmaster 30 ppm slow: the tuning the DUT sets
+    on a Sync takes effect when its Follow_Up comes, so the frequency change must count each tuning from then, not
+    from the Sync's receipt (the board's grandmaster change, 12-02: 2^41 x 5.3 ppb sent where 2^41 x -1.6 ppb was
+    measured, the error with the sign of the servo's 12 ppm pull-in)."""
+    return g3_gm_change(ctx, gm_rate_ppb=-30000, fu_delay_s=0.1, ids=("G3.15c", "G3.15c", "G3.15d"))
+
+
+def g3_gm_change_drifting(ctx: Context) -> list:
+    """G3.15e/f G3.15 with the grandmaster's rate moving 20 ppb a second, from 740 ppb under the DUT's oscillator to
+    about the same as it: the frequency change counts the grandmaster's rate when it went, not its average over the
+    Syncs kept, which lags it by their half span, 330 ppb here. Within this host's 100 ppb alone: the tuning the DUT
+    keeps moves its expected change by hundreds of ppb from run to run, and 50 % of that would pass the lag (the
+    board's grandmaster change, 12-02: 2^41 x 9.08 ppb sent where its own last 10 s gave 2^41 x 0.4 ppb, the two
+    boards' oscillators drifting 8 to 19 ppb in 20 s)."""
+    return g3_gm_change(ctx, gm_rate_ppb=GM_CHANGE_DRIFT_PPB - 740, drift_ppb_s=GM_CHANGE_DRIFTING_PPB_S,
+                        rel_tol=0.0, ids=("G3.15e", "G3.15e", "G3.15f"))
 
 
 def g3_sync_info(ctx: Context) -> list:
@@ -1757,6 +1784,8 @@ CHECKS = [
     ("g3-timeouts", g3_timeouts),
     ("g3-aging-instant", g3_aging_instant),
     ("g3-gm-change", g3_gm_change),
+    ("g3-gm-change-late-follow-up", g3_gm_change_late_follow_up),
+    ("g3-gm-change-drifting", g3_gm_change_drifting),
     ("g3-sync-info", g3_sync_info),
     ("g3-follow-up-timing", g3_follow_up_timing),
     ("g3-slave-silent", g3_slave_silent),
