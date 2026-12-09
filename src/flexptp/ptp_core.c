@@ -2,6 +2,7 @@
 
 #include "ptp_core.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -237,6 +238,11 @@ void ptp_process_event(const PtpCoreEvent *event) {
         } else if (bmcaState == PTP_BMCA_MASTER) {
             ptp_slave_disable();
             ptp_master_enable();
+
+            if (S.gptp.enabled && S.gptp.announceAtOnce) {
+                S.gptp.announceAtOnce = false;
+                ptp_master_announce_now();
+            }
         } else {
             ptp_slave_disable();
             ptp_master_disable();
@@ -249,6 +255,14 @@ void ptp_process_event(const PtpCoreEvent *event) {
         ptp_core_reset();
     } break;
     case PTP_CEV_LINK_STATE: {
+        // a link up at a known speed takes that speed's latencies, before any message timestamped on it
+        if ((event->w.w != 0) && (event->dw.dw != 0) && (event->dw.dw != S.hwoptions.linkSpeed_mbps)) {
+            S.hwoptions.linkSpeed_mbps = event->dw.dw;
+            ptp_apply_latency();
+            MSG("Link at %" PRIu32 " Mb/s: ingressLatency %" PRId32 " ns, egressLatency %" PRId32 " ns\n",
+                S.hwoptions.linkSpeed_mbps, S.hwoptions.ingressLatency_ns, S.hwoptions.egressLatency_ns);
+        }
+
         ptp_gptp_link_state(event->w.w != 0);
     } break;
     case PTP_CEV_AUX_TIMER: {
@@ -274,7 +288,11 @@ void ptp_reset() {
 }
 
 void ptp_nsd_link_state_changed(bool up) {
-    PtpCoreEvent event = { .code = PTP_CEV_LINK_STATE, .w = { .w = up ? 1 : 0 }, .dw = { .dw = 0 } };
+    ptp_nsd_link_changed(up, 0);
+}
+
+void ptp_nsd_link_changed(bool up, uint32_t speed_mbps) {
+    PtpCoreEvent event = { .code = PTP_CEV_LINK_STATE, .w = { .w = up ? 1 : 0 }, .dw = { .dw = speed_mbps } };
     ptp_event_enqueue(&event);
 }
 

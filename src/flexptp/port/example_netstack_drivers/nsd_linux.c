@@ -221,7 +221,44 @@ int64_t linux_nsd_vclock_error_ns(void) {
 // ---- link state ----
 
 /**
- * Hand a link state to the core: always when forced, otherwise only a change.
+ * The link's speed in Mb/s as its driver reports it (ETHTOOL_GLINKSETTINGS), 0 if it reports none.
+ */
+static uint32_t query_link_speed(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return 0;
+    }
+
+    // a first request with no link mode words returns the kernel's number of them, negated; the second asks with it
+    struct {
+        struct ethtool_link_settings base;
+        uint32_t masks[3 * 127];
+    } req;
+    memset(&req, 0, sizeof(req));
+    req.base.cmd = ETHTOOL_GLINKSETTINGS;
+
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    set_ifr_name(&ifr);
+    ifr.ifr_data = (void *)&req;
+
+    uint32_t speed = 0;
+    if ((ioctl(fd, SIOCETHTOOL, &ifr) == 0) && (req.base.link_mode_masks_nwords < 0)) {
+        req.base.cmd = ETHTOOL_GLINKSETTINGS;
+        req.base.link_mode_masks_nwords = (int8_t)-req.base.link_mode_masks_nwords;
+
+        if ((ioctl(fd, SIOCETHTOOL, &ifr) == 0) && (req.base.speed != (uint32_t)SPEED_UNKNOWN)) {
+            speed = req.base.speed;
+        }
+    }
+
+    close(fd);
+
+    return speed;
+}
+
+/**
+ * Hand a link state to the core, with the speed of a link up: always when forced, otherwise only a change.
  */
 static void report_link_state(bool up, bool force) {
     pthread_mutex_lock(&link_lock);
@@ -232,9 +269,17 @@ static void report_link_state(bool up, bool force) {
 
     pthread_mutex_unlock(&link_lock);
 
-    if (changed) {
-        MSG("Link on %s is %s\n", if_name, up ? "up" : "down");
-        ptp_nsd_link_state_changed(up);
+    if (!changed) {
+        return;
+    }
+
+    if (up) {
+        uint32_t speed = query_link_speed();
+        MSG("Link on %s is up, %" PRIu32 " Mb/s\n", if_name, speed);
+        ptp_nsd_link_changed(true, speed);
+    } else {
+        MSG("Link on %s is down\n", if_name);
+        ptp_nsd_link_changed(false, 0);
     }
 }
 
@@ -647,9 +692,13 @@ static void enable_timestamping(int sfd) {
                  SOF_TIMESTAMPING_TX_SOFTWARE |
                  SOF_TIMESTAMPING_SOFTWARE;
     } else {
+        // the software receive timestamps too: a general message, which the hardware stamps not (am65-cpsw: the PTP
+        // event messages only), gets its receipt time on the PHC from it (receive_messages)
         optval = SOF_TIMESTAMPING_RX_HARDWARE |
                  SOF_TIMESTAMPING_TX_HARDWARE |
-                 SOF_TIMESTAMPING_RAW_HARDWARE;
+                 SOF_TIMESTAMPING_RAW_HARDWARE |
+                 SOF_TIMESTAMPING_RX_SOFTWARE |
+                 SOF_TIMESTAMPING_SOFTWARE;
     }
 
     if (setsockopt(sfd, SOL_SOCKET, SO_TIMESTAMPING, &optval, sizeof(optval)) < 0) {
@@ -722,6 +771,58 @@ static bool find_timestamp(struct msghdr *pMsg, struct timespec *pTs) {
     }
 
     return false;
+}
+
+/**
+ * The software receive timestamp in a message's control data, ts[0] (CLOCK_REALTIME), in hardware mode as well.
+ */
+static bool find_sw_timestamp(struct msghdr *pMsg, int64_t *pRtNs) {
+    for (struct cmsghdr *cm = CMSG_FIRSTHDR(pMsg); cm != NULL; cm = CMSG_NXTHDR(pMsg, cm)) {
+        if ((cm->cmsg_level != SOL_SOCKET) || (cm->cmsg_type != SO_TIMESTAMPING)) {
+            continue;
+        }
+
+        struct scm_timestamping tss;
+        memcpy(&tss, CMSG_DATA(cm), sizeof(tss));
+
+        *pRtNs = (int64_t)tss.ts[0].tv_sec * NS_PER_SEC + tss.ts[0].tv_nsec;
+
+        return *pRtNs != 0;
+    }
+
+    return false;
+}
+
+#define PTP_GENERAL_MSG_MIN (0x8) ///< messageType 0x8 and above: the general messages (IEEE 1588-2008 Table 19)
+
+/**
+ * A general message's receipt time on the PHC, from its software receive timestamp: the PHC now, less the time since
+ * the kernel stamped it on CLOCK_REALTIME (that span is short: the two clocks' rate difference does not enter). Only
+ * a general message: an event message's time is its hardware timestamp, or none.
+ */
+static bool general_receipt_on_phc(const uint8_t *pMsg, ssize_t size, struct msghdr *pHdr, struct timespec *pTs) {
+    int64_t swRt = 0;
+
+    if (sw_mode || (size < 1) || ((pMsg[0] & 0x0F) < PTP_GENERAL_MSG_MIN) || !find_sw_timestamp(pHdr, &swRt)) {
+        return false;
+    }
+
+    struct timespec phc;
+    if (clock_gettime(phc_clkid, &phc) < 0) {
+        return false;
+    }
+
+    int64_t since = clock_ns(CLOCK_REALTIME) - swRt;
+
+    if ((since < 0) || (since > NS_PER_SEC)) {
+        return false;
+    }
+
+    int64_t at = (int64_t)phc.tv_sec * NS_PER_SEC + phc.tv_nsec - since;
+    pTs->tv_sec = at / NS_PER_SEC;
+    pTs->tv_nsec = at % NS_PER_SEC;
+
+    return true;
 }
 
 #define FRAME_BUF_SIZE (1600)
@@ -807,6 +908,10 @@ static void receive_messages(int fd, bool needTs) {
 
         if (needTs && !tsFound) {
             continue;
+        }
+
+        if (!tsFound) {
+            tsFound = general_receipt_on_phc(buf, size, &msg, &ts);
         }
 
         uint32_t sec = 0;

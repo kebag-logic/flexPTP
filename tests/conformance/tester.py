@@ -445,7 +445,18 @@ class GrandMaster:
     our identity; False: no TLV), steps_removed, sync_source (a PortIdentity
     to send Sync/Follow_Up from instead of ours), send_sync / send_announce,
     fu_mode ("paired"; "none": Sync alone; "wrong_seq": each Follow_Up with a
-    sequenceId 1000 off its Sync's).
+    sequenceId 1000 off its Sync's; "alternate": the Follow_Up of every other
+    Sync only, those of odd sequenceId), fu_delay_s (each Follow_Up that long
+    after its Sync, sent from the thread, so that a later Sync may go before
+    it) and sync_interval_s (Sync sent this often while its logMessageInterval
+    stays log_sync; None: as log_sync says). These three may also be given
+    here, so that the first Sync already follows them. announce_interval_s
+    does for Announce what sync_interval_s does for Sync, as the least gap:
+    each Announce goes that long after the one before it was sent, so a late
+    one never shortens the next gap. rate_ppb makes the grandmaster time run
+    that much faster than CLOCK_REALTIME from the grandmaster's start, and
+    drift_ppb_s moves that rate by as much every second from then on (an
+    oscillator that drifts).
     """
 
     def __init__(self, ep: Endpoint, *, identity: Optional[bytes] = None, port: int = 1,
@@ -453,7 +464,9 @@ class GrandMaster:
                  priority1: int = 246, clock_class: int = 248, clock_accuracy: int = 0xFE,
                  variance: int = 0x436A, priority2: int = 248, gm_identity: Optional[bytes] = None,
                  steps_removed: int = 0, path_trace=None, time_offset_ns: int = 0,
-                 fu_info: Optional[gptp.FollowUpInfoTlv] = None):
+                 fu_info: Optional[gptp.FollowUpInfoTlv] = None, fu_mode: str = "paired",
+                 fu_delay_s: float = 0.0, sync_interval_s: Optional[float] = None,
+                 announce_interval_s: Optional[float] = None, rate_ppb: float = 0.0, drift_ppb_s: float = 0.0):
         self.ep = ep
         self.identity = identity or ep.identity
         self.port = port
@@ -475,7 +488,14 @@ class GrandMaster:
         self.sync_source: Optional[PortIdentity] = None
         self.send_sync = True
         self.send_announce = True
-        self.fu_mode = "paired"
+        self.fu_mode = fu_mode
+        self.fu_delay_s = fu_delay_s
+        self.sync_interval_s = sync_interval_s
+        self.announce_interval_s = announce_interval_s
+        self.rate_ppb = rate_ppb
+        self.drift_ppb_s = drift_ppb_s
+        self.t_start_ns = time.time_ns()
+        self._late_follow_ups = []      # (when to send, the Follow_Up), in sending order
 
         self.sync_seq = 0
         self.announce_seq = 0
@@ -525,24 +545,41 @@ class GrandMaster:
             )
         )
 
-        if t1 is None or self.fu_mode == "none":
+        if t1 is None or self.fu_mode == "none" or (self.fu_mode == "alternate" and self.sync_seq % 2 == 0):
             self.sync_seq = (self.sync_seq + 1) & 0xFFFF
             return
 
-        fu_seq = self.sync_seq if self.fu_mode == "paired" else (self.sync_seq + 1000) & 0xFFFF
-        self.ep.send(
-            gptp.build_follow_up(
-                src,
-                fu_seq,
-                t1 + self.time_offset_ns,
-                domain=self.domain,
-                log_interval=self.log_sync,
-                info=self.fu_info,
-            )
+        fu_seq = (self.sync_seq + 1000) & 0xFFFF if self.fu_mode == "wrong_seq" else self.sync_seq
+        fu = gptp.build_follow_up(
+            src,
+            fu_seq,
+            t1 + self.time_offset_ns + self.offset_at(t1),
+            domain=self.domain,
+            log_interval=self.log_sync,
+            info=self.fu_info,
         )
+
+        if self.fu_delay_s > 0:
+            self._late_follow_ups.append((time.monotonic() + self.fu_delay_s, fu))
+        else:
+            self.ep.send(fu)
 
         self.sync_seq = (self.sync_seq + 1) & 0xFFFF
         self.syncs_sent += 1
+
+    def rate_at(self, t_ns: int) -> float:
+        """The grandmaster time's rate against CLOCK_REALTIME at t_ns, in ppb."""
+        return self.rate_ppb + self.drift_ppb_s * (t_ns - self.t_start_ns) * 1e-9
+
+    def offset_at(self, t_ns: int) -> int:
+        """What the rate added to the grandmaster time by t_ns since the start, in ns: the integral of rate_at."""
+        e = t_ns - self.t_start_ns
+        return round(e * self.rate_ppb * 1e-9 + 0.5 * self.drift_ppb_s * 1e-9 * e * e * 1e-9)
+
+    def _send_late_follow_ups(self, now: float) -> None:
+        while self._late_follow_ups and self._late_follow_ups[0][0] <= now:
+            _, fu = self._late_follow_ups.pop(0)
+            self.ep.send(fu)
 
     def _loop(self) -> None:
         next_sync = time.monotonic()
@@ -556,13 +593,19 @@ class GrandMaster:
                     if self.send_announce:
                         self._announce()
 
-                    next_ann += gptp.log_interval_s(self.log_announce)
+                    if self.announce_interval_s:
+                        # counted from this Announce, not on a schedule: a late one must not shorten the next gap
+                        next_ann = time.monotonic() + self.announce_interval_s
+                    else:
+                        next_ann += gptp.log_interval_s(self.log_announce)
 
                 if now >= next_sync:
                     if self.send_sync:
                         self._sync()
 
-                    next_sync += gptp.log_interval_s(self.log_sync)
+                    next_sync += self.sync_interval_s or gptp.log_interval_s(self.log_sync)
+
+                self._send_late_follow_ups(time.monotonic())
 
             except OSError:
                 # the link went away under us: keep the schedule, try again
@@ -570,6 +613,10 @@ class GrandMaster:
                 next_sync = max(next_sync, now + 0.1)
 
             wake = min(next_sync, next_ann)
+
+            if self._late_follow_ups:
+                wake = min(wake, self._late_follow_ups[0][0])
+
             self._stop.wait(max(0.0, wake - time.monotonic()))
 
 

@@ -89,6 +89,26 @@ void ptp_gptp_set_path_retain(bool en);
 bool ptp_gptp_get_path_retain(void);
 
 /**
+ * Set the multiple-responder cease of Milan v1.2 4.2.6.2.5: once Pdelay_Resp from more than one clockIdentity
+ * answered each of three successive Pdelay_Req, no Pdelay_Req is sent for this long, or until the link toggles or
+ * the port is re-enabled. Milan gives 300 s. 0, the default, ceases never, as IEEE 802.1AS-2020 does not.
+ *
+ * @param seconds the cease, 0 for none
+ */
+void ptp_gptp_set_cease(uint16_t seconds);
+
+/** Select Milan requester loss handling and its bounded-response policy. */
+void ptp_gptp_set_pdelay_2011(bool enabled);
+
+/** Return whether the Milan requester policy is selected. */
+bool ptp_gptp_get_pdelay_2011(void);
+
+/**
+ * @return the multiple-responder cease (s), 0 for none
+ */
+uint16_t ptp_gptp_get_cease(void);
+
+/**
  * Turn reverse sync (reverseSyncEnabled) on or off.
  *
  * @param en true to turn it on

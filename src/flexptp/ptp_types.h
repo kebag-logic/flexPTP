@@ -563,15 +563,24 @@ typedef struct {
     bool delayValid;       ///< meanLinkDelay has been measured
 
     // ---- asCapable ----
+    uint16_t lostBeforeExchange; ///< loss count before this request completed
     uint16_t lostResponses;  ///< consecutive requests without a complete response
     bool multipleResponders; ///< the last request was answered by more than one port
     bool selfResponder;      ///< the last response came from our own clockIdentity
     bool isMeasuringDelay;   ///< 802.1AS isMeasuringDelay
+
+    // ---- the multiple-responder cease (Milan v1.2 4.2.6.2.5) ----
+    uint64_t firstClock;     ///< clockIdentity of the first Pdelay_Resp to the request in flight (wire order)
+    bool otherClock;         ///< another clockIdentity answered that request too
+    uint8_t otherRun;        ///< successive requests answered by more than one clockIdentity
+    bool ceased;             ///< no Pdelay_Req is sent until the cease ends
+    uint32_t ceaseTmr;       ///< ticks since the cease began
     bool asCapable;          ///< 802.1AS asCapable
 
     // ---- counters ----
     uint32_t lostTotal;     ///< requests without a complete response
     uint32_t multipleTotal; ///< requests answered by more than one port
+    uint32_t ceaseTotal;    ///< multiple-responder ceases
 } PtpGptpPdelayState;
 
 /**
@@ -605,8 +614,11 @@ typedef struct {
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce
+    int64_t announceRxNs;          ///< its last Announce's receipt time on our clock [ns], 0: none
     uint32_t syncTmr;              ///< ticks since its last sync information (a Sync and its Follow_Up)
     uint16_t syncSeq;              ///< the sequenceId of the last Sync, while its Follow_Up is awaited
+    int8_t syncLog;                ///< its logMessageInterval
+    uint32_t syncTick;             ///< the tick it was received at
     bool syncPending;              ///< a Sync awaits its Follow_Up
     uint32_t listenTmr;            ///< ticks spent in LISTENING
     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none
@@ -643,6 +655,28 @@ typedef struct {
     uint32_t sent;        ///< reverse Sync/Follow_Up pairs sent
 } PtpGptpRsyncState;
 
+#ifndef PTP_GPTP_SYNC_HISTORY
+#define PTP_GPTP_SYNC_HISTORY (256) ///< Syncs kept: 32 s at 125 ms (the line's error falls as the span^1.5)
+#endif
+
+/**
+ * @brief One Sync followed as a slave: when it came, our clock's time error at it, and the tuning applied after it.
+ */
+typedef struct {
+    int64_t localNs;   ///< its receipt time on our clock [ns]
+    int64_t errorNs;   ///< our time minus the grandmaster's at it [ns]
+    double tuningPpb;  ///< our clock's tuning from it on [ppb]
+} PtpGptpSyncSample;
+
+/**
+ * @brief The last Syncs followed as a slave, in a ring.
+ */
+typedef struct {
+    PtpGptpSyncSample s[PTP_GPTP_SYNC_HISTORY]; ///< the samples
+    uint16_t n;                                 ///< how many are kept
+    uint16_t next;                              ///< where the next goes
+} PtpGptpSyncHistory;
+
 /**
  * @brief IEEE 802.1AS (gPTP) time-aware end station state of the port.
  */
@@ -656,6 +690,8 @@ typedef struct {
     bool gmCapable;                     ///< this end station may become grandmaster
     uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)
     bool pathRetain;                    ///< a master's Announce without a path trace TLV leaves the path as it was
+    bool pdelay2011; ///< use the Milan requester policy based on 802.1AS-2011
+    uint16_t ceaseS;                    ///< the multiple-responder cease (s), 0: none (gptp_settings.h)
 
     // ---- current intervals: the profile's, unless a message interval request moved them ----
     int8_t logPdelay;     ///< currentLogPdelayReqInterval
@@ -664,6 +700,7 @@ typedef struct {
     bool pdelayStopped;   ///< a request said 127 for linkDelayInterval
     bool syncStopped;     ///< a request said 127 for timeSyncInterval
     bool announceStopped; ///< a request said 127 for announceInterval
+    bool announceAtOnce;  ///< the port turned MasterPort from SlavePort: its Announce goes at once (newInfo)
     bool computeNrr;      ///< computeNeighborRateRatio
     bool computeDelay;    ///< computeNeighborPropDelay
     uint32_t signalingRx; ///< message interval requests applied
@@ -673,7 +710,23 @@ typedef struct {
     PtpGptpFollowUpInfo fuInfo; ///< the master's last Follow_Up information
     double rateRatio;           ///< the grandmaster's clock / ours
     PtpGptpRsyncState rsync;    ///< reverse sync
+
+    // ---- our time base as grandmaster (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7-11.4.4.3.9) ----
+    PtpGptpFollowUpInfo ownInfo; ///< the Follow_Up information TLV we send as grandmaster
+    PtpGptpSyncHistory syncHist; ///< the last sync information followed as a slave, for the change on taking over
 } PtpGptpState;
+
+#define PTP_LINK_SPEED_LATENCIES (4) ///< link speeds that may have latencies of their own
+
+/**
+ * @brief The latencies between the timestamp measurement plane and the reference plane (IEEE 802.1AS-2011 8.4.3),
+ * for one link speed or for any.
+ */
+typedef struct {
+    uint32_t speed_mbps; ///< the link speed in Mb/s they hold at, 0: any
+    int32_t ingress_ns;  ///< reference plane to the ingress timestamp point
+    int32_t egress_ns;   ///< egress timestamp point to the reference plane
+} PtpLinkLatency;
 
 /**
  * @brief Giant PTP core state object.
@@ -686,8 +739,11 @@ typedef struct {
 
     struct {
         TimestampI offset;      ///< PPS signal offset
-        int32_t ingressLatency_ns; ///< reference plane to the ingress timestamp point (IEEE 802.1AS-2011 8.4.3)
-        int32_t egressLatency_ns;  ///< egress timestamp point to the reference plane (IEEE 802.1AS-2011 8.4.3)
+        int32_t ingressLatency_ns; ///< in use: reference plane to the ingress timestamp point (IEEE 802.1AS-2011 8.4.3)
+        int32_t egressLatency_ns;  ///< in use: egress timestamp point to the reference plane (IEEE 802.1AS-2011 8.4.3)
+        PtpLinkLatency latency;    ///< set for any link speed without its own
+        PtpLinkLatency speedLatency[PTP_LINK_SPEED_LATENCIES]; ///< set for one link speed each; speed_mbps 0: unused
+        uint32_t linkSpeed_mbps;   ///< the link's speed when it last came up, 0: not known
         uint64_t clockIdentity; ///< clockIdentity calculated from MAC address
     } hwoptions;                ///< Hardware options
 

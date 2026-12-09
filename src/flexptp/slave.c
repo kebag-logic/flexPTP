@@ -1,5 +1,7 @@
 #include "slave.h"
 
+#include "gptp.h"
+
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -168,6 +170,7 @@ static void ptp_perform_correction() {
         if (fcs == PTP_FC_IDLE) {
             // reset the servo
             PTP_SERVO_RESET();
+            ptp_gptp_sync_history_clear();
 
             // print info
             CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
@@ -258,6 +261,13 @@ static void ptp_perform_correction() {
 
     // set clock tuning
     ptp_tune_clock(corr_ppb);
+
+#ifdef PTP_HLT_INTERFACE
+    // the grandmaster's rate, should we take over from it (IEEE 802.1AS-2011 10.2.8.2.1 l))
+    if (S.gptp.enabled) {
+        ptp_gptp_sync_sample(nsI(&syncSl), nsI(&d), S.hwclock.tuning_ppb);
+    }
+#endif
 
     // collect statistics
     ptp_collect_stats(nsI(&d));
@@ -561,6 +571,7 @@ void ptp_slave_reset() {
 
     // reset the controller
     PTP_SERVO_RESET();
+    ptp_gptp_sync_history_clear();
 
     // reset fast correction state
     S.slave.fastCompState = PTP_FC_IDLE;

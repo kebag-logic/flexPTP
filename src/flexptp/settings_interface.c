@@ -22,13 +22,72 @@ int32_t ptp_get_clock_offset() {
 }
 
 void ptp_set_latency(int32_t ingress_ns, int32_t egress_ns) {
-    S.hwoptions.ingressLatency_ns = ingress_ns;
-    S.hwoptions.egressLatency_ns = egress_ns;
+    S.hwoptions.latency.ingress_ns = ingress_ns;
+    S.hwoptions.latency.egress_ns = egress_ns;
+    ptp_apply_latency();
 }
 
-void ptp_get_latency(int32_t *pIngress_ns, int32_t *pEgress_ns) {
+bool ptp_set_speed_latency(uint32_t speed_mbps, int32_t ingress_ns, int32_t egress_ns) {
+    PtpLinkLatency *pFree = NULL;
+
+    for (uint32_t i = 0; (i < PTP_LINK_SPEED_LATENCIES) && (speed_mbps != 0); i++) {
+        PtpLinkLatency *pL = &S.hwoptions.speedLatency[i];
+
+        if (pL->speed_mbps == speed_mbps) {
+            pFree = pL;
+            break;
+        }
+
+        if ((pL->speed_mbps == 0) && (pFree == NULL)) {
+            pFree = pL;
+        }
+    }
+
+    if (pFree == NULL) {
+        return false;
+    }
+
+    pFree->speed_mbps = speed_mbps;
+    pFree->ingress_ns = ingress_ns;
+    pFree->egress_ns = egress_ns;
+    ptp_apply_latency();
+    return true;
+}
+
+uint32_t ptp_get_latency(int32_t *pIngress_ns, int32_t *pEgress_ns) {
     *pIngress_ns = S.hwoptions.ingressLatency_ns;
     *pEgress_ns = S.hwoptions.egressLatency_ns;
+    return S.hwoptions.linkSpeed_mbps;
+}
+
+bool ptp_get_set_latency(uint32_t index, PtpLinkLatency *pLatency) {
+    if (index == 0) {
+        *pLatency = S.hwoptions.latency;
+        return true;
+    }
+
+    for (uint32_t i = 0, n = 0; i < PTP_LINK_SPEED_LATENCIES; i++) {
+        if ((S.hwoptions.speedLatency[i].speed_mbps != 0) && (++n == index)) {
+            *pLatency = S.hwoptions.speedLatency[i];
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void ptp_apply_latency(void) {
+    const PtpLinkLatency *pUse = &S.hwoptions.latency;
+
+    for (uint32_t i = 0; (i < PTP_LINK_SPEED_LATENCIES) && (S.hwoptions.linkSpeed_mbps != 0); i++) {
+        if (S.hwoptions.speedLatency[i].speed_mbps == S.hwoptions.linkSpeed_mbps) {
+            pUse = &S.hwoptions.speedLatency[i];
+            break;
+        }
+    }
+
+    S.hwoptions.ingressLatency_ns = pUse->ingress_ns;
+    S.hwoptions.egressLatency_ns = pUse->egress_ns;
 }
 
 void ptp_prefer_master_clock(uint64_t clockId) {

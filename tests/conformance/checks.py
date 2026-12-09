@@ -9,7 +9,11 @@ timestamps in a network namespace jitter by tens of microseconds, so the
 time checks are loose here and tight on the bench (G3.5, G5.4).
 """
 
+import ctypes
+import fcntl
+import socket
 import statistics
+import struct
 import subprocess
 import threading
 import time
@@ -17,7 +21,7 @@ from typing import Callable, Optional
 
 import gptp
 from dut import Dut
-from status import MASTER, SLAVE, LISTENING
+from status import MASTER, SLAVE, LISTENING, DISABLED
 from tester import (Endpoint, GrandMaster, PdelayInitiator, PdelayResponder,
                     ReverseSyncReceiver, intervals, median, now_ns, send_signaling, slope)
 
@@ -399,6 +403,69 @@ def g2_latency(ctx: Context) -> list:
     return out
 
 
+SIOCETHTOOL = 0x8946
+ETHTOOL_GSET = 0x00000001
+
+
+def link_speed_mbps(iface: str) -> int:
+    """The link speed in Mb/s an interface's driver reports (ETHTOOL_GSET: speed and speed_hi of struct
+    ethtool_cmd), 0 for none."""
+    cmd = ctypes.create_string_buffer(struct.pack("I", ETHTOOL_GSET), 44)
+    ifr = struct.pack("16sP", iface.encode(), ctypes.addressof(cmd))
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        fcntl.ioctl(s.fileno(), SIOCETHTOOL, ifr)
+
+    speed = struct.unpack_from("H", cmd.raw, 12)[0] | (struct.unpack_from("H", cmd.raw, 28)[0] << 16)
+    return 0 if speed == 0xFFFFFFFF else speed
+
+
+def g2_latency_speed(ctx: Context) -> list:
+    """G2.5c-e the reference-plane latencies of one link speed (IEEE 802.1AS-2011 8.4.3: a PHY's latencies differ
+    from one speed to another), "ptp latency INGRESS EGRESS MBPS", used while the link is up at that speed, as the
+    DUT's driver reports it; against the same DUT without latencies (G2.5):
+    c: ingress 40 us at the link's own speed: meanLinkDelay 20 us less, the clock 20 us ahead, as G2.5a;
+    d: ingress 40 us at another speed: as without;
+    e: ingress 40 us at any speed and 0 at the link's own: as without."""
+    speed = link_speed_mbps(ctx.dut_if)
+    if speed == 0:
+        return [("G2.5c-e", False, "%s reports no link speed" % ctx.dut_if)]
+
+    other = 100 if speed != 100 else 1000
+    ctx.responder()
+    gm = ctx.gm()
+    seen = {}
+
+    for name, config in (("base", []),
+                         ("G2.5c", ["ptp latency 0 0", "ptp latency %d 0 %d" % (LATENCY_NS, speed)]),
+                         ("G2.5d", ["ptp latency %d 0 %d" % (LATENCY_NS, other)]),
+                         ("G2.5e", ["ptp latency %d 0" % LATENCY_NS, "ptp latency 0 0 %d" % speed])):
+        dut = ctx.dut(config, offset_ns=0, drift_ppb=0)
+        seen[name] = _settled(dut, gm.identity)
+        dut.stop()
+
+    if seen["base"] is None:
+        return [("G2.5c-e", False, "never a settled slave without latencies")]
+
+    mld0, err0 = seen["base"]
+    out = []
+
+    for name, what, shift in (("G2.5c", "ingress 40 us at %d Mb/s, the link's" % speed, LATENCY_NS // 2),
+                              ("G2.5d", "ingress 40 us at %d Mb/s, the link at %d" % (other, speed), 0),
+                              ("G2.5e", "ingress 40 us at any speed, 0 at %d Mb/s, the link's" % speed, 0)):
+        if seen[name] is None:
+            out.append((name, False, "%s: never a settled slave" % what))
+            continue
+
+        d_mld = seen[name][0] - mld0
+        d_err = seen[name][1] - err0
+        ok = abs(d_mld + shift) <= LATENCY_TOL_NS and abs(d_err - shift) <= LATENCY_TOL_NS
+        out.append((name, ok, "%s: meanLinkDelay %+d ns (expected %+d), clock error %+d ns (expected %+d), against %d ns and %d ns" % (
+            what, d_mld, -shift, d_err, shift, mld0, err0)))
+
+    return out
+
+
 def _ascap_cycle(dut: Dut, cause: Callable, cure: Callable, drop_within: float) -> tuple:
     """(dropped after s, back after s): asCapable goes away with cause(), returns with cure()."""
     t0 = time.monotonic()
@@ -496,6 +563,73 @@ def g2_ascapable(ctx: Context) -> list:
 
     r = _ascap_cycle(dut, loop, unloop, ASCAP_DROP_WITHIN_S)
     out.append(("G2.3d", None not in r, "the DUT's own identity answering: " + _fmt_cycle(r)))
+
+    return out
+
+
+CEASE_RUN = 3                    # Milan v1.2 4.2.6.2.5: answers from two clocks to three successive requests
+
+
+def _reqs(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
+    """The DUT's Pdelay_Req captured between two now_ns() instants."""
+    return [c for c in ctx.dut_frames(dut_id, types=gptp.PDELAY_REQ, since=t0) if c.ts <= t1]
+
+
+def g2_cease(ctx: Context) -> list:
+    """G2.6 answers from two clock identities to each of three successive Pdelay_Req (Milan v1.2 4.2.6.2.5):
+    a: by default the DUT keeps requesting (IEEE 802.1AS-2020 has no such cease);
+    b: with "ptp gptp cease 300" it stops after the third and sends none for 10 s; a link toggle ends the cease,
+       a request comes within 3 s of the link's return and the port is asCapable again;
+    c: with "ptp gptp cease 8" the cease ends by itself after its 8 s."""
+    resp = ctx.responder()
+    out = []
+
+    for name, config in (("G2.6a", []), ("G2.6b", ["ptp gptp cease 300"]), ("G2.6c", ["ptp gptp cease 8"])):
+        resp.twin = None
+        dut = ctx.dut(config)
+
+        if dut.wait_status(lambda st: st.asCapable, 10.0) is None:
+            out.append((name, False, "never asCapable: %r" % dut.status()))
+            dut.stop()
+            continue
+
+        dut_id = dut.identity()
+        resp.twin = bytes.fromhex("020000fffe0000ee")
+        t0 = now_ns()
+        time.sleep(CEASE_RUN + 2.5)                  # the three answered twice, and the window of the third
+        t_quiet = now_ns()
+        time.sleep(10.0)
+        t_end = now_ns()
+        resp.twin = None
+        quiet = _reqs(ctx, dut_id, t_quiet, t_end)
+        early = _reqs(ctx, dut_id, t0, t_quiet)
+
+        if name == "G2.6a":
+            ok = len(quiet) >= 9
+            detail = "%d Pdelay_Req in the 10 s after three answered twice" % len(quiet)
+
+        elif name == "G2.6b":
+            ok = len(early) >= CEASE_RUN and len(quiet) == 0
+            detail = "%d before the cease, %d in the 10 s after" % (len(early), len(quiet))
+
+            if ok:
+                ctx.tester_link(False)
+                time.sleep(2.0)
+                ctx.tester_link(True)
+                t_up = now_ns()
+                st = dut.wait_status(lambda s: s.asCapable, 12.0)
+                back = _reqs(ctx, dut_id, t_up, now_ns())
+                first = (back[0].ts - t_up) / 1e9 if back else float("inf")
+                ok = first <= 3.0 and st is not None
+                detail += "; after the link toggle the first at %.1f s, asCapable %s" % (first, st is not None)
+
+        else:
+            # the 10 s quiet window began some 2 s into the cease: it ends inside that window
+            ok = len(early) >= CEASE_RUN and 0 < len(quiet) <= 6
+            detail = "%d before the cease, %d in the 10 s after (resumed after 8 s)" % (len(early), len(quiet))
+
+        out.append((name, ok, detail))
+        dut.stop()
 
     return out
 
@@ -733,6 +867,173 @@ def g3_timeouts(ctx: Context) -> list:
     return out
 
 
+# G3.14: an Announce at the announce receipt timeout instant (owner ruling 2026-11-05, FPGA-gPTP #100
+# item 3): it does not refresh the port, the timeout wins the tie. With Announce 3 x 1 s apart the DUT ages the
+# master information at every instant, takes the grandmaster role and announces at once (IEEE 802.1AS-2011 Figure
+# 10-13: aged when currentTime >= announceReceiptTimeoutTime; Figure 10-15: a MasterPort with newInfo sends its
+# Announce), then follows the late Announce again. The window per gap (a, b) is the bench's (Milan v1.2 4.2.6.2.3
+# Table 4.2's shortest timeout, 2.7 s, after a, to one announce interval of the DUT, 1 s, after b).
+AGING_EARLIEST_S = 2.7
+AGING_BOUND_S = 1.0
+AGING_PAST_INSTANT_S = 3.002     # 2 ms past the instant: past the tester's own send jitter
+AGING_TIE_S = 2.9995             # 0.5 ms before it: within the tie (1 ms), read as at the instant
+AGING_BEFORE_INSTANT_S = 2.990   # 10 ms before it: the information is fresh, nothing ages
+AGING_WINDOW_S = 20.0
+
+
+def _aging_gaps(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
+    """(gap s, acted) for each gap between the tester's consecutive Announces sent in [t0, t1]: acted when the DUT
+    sent an Announce, Sync or Follow_Up of its own on domain 0 from AGING_EARLIEST_S after the first to
+    AGING_BOUND_S after the second."""
+    ann = [c.ts for c in ctx.ep.frames(direction="tx", types=gptp.ANNOUNCE, since=t0, until=t1, domain=0)]
+    own = [c.ts for c in ctx.dut_frames(dut_id, types=(gptp.ANNOUNCE, gptp.SYNC, gptp.FOLLOW_UP), since=t0,
+                                        domain=0)]
+    out = []
+
+    for a, b in zip(ann, ann[1:]):
+        lo, hi = a + int(AGING_EARLIEST_S * 1e9), b + int(AGING_BOUND_S * 1e9)
+        out.append(((b - a) / 1e9, any(lo <= t <= hi for t in own)))
+
+    return out
+
+
+def g3_aging_instant(ctx: Context) -> list:
+    """G3.14a Announce 3.002 s apart (logMessageInterval 0, announceReceiptTimeout 3): the DUT acts as grandmaster
+    in every gap, as the timeout instant passes before each Announce; G3.14b Announce 2.990 s apart: in none (owner
+    ruling 2026-11-05; IEEE 802.1AS-2011 Figure 10-13, Figure 10-15); G3.14c Announce 2.9995 s apart: in
+    every gap, an Announce within the receipt times' error of the instant is at it (Milan v1.2 4.2.6.2.3 Table 4.2
+    allows the timeout from 2.7 s)."""
+    out = []
+    base = ctx.check_name
+    runs = (("G3.14a", AGING_PAST_INSTANT_S, True), ("G3.14b", AGING_BEFORE_INSTANT_S, False),
+            ("G3.14c", AGING_TIE_S, True))
+
+    for i, (name, gap, want) in enumerate(runs):
+        if i:
+            # a fresh DUT, tester and pcap for each spacing
+            ctx.end()
+            ctx.begin("%s-%s" % (base, name))
+
+        ctx.responder()
+        gm = ctx.gm(announce_interval_s=gap)
+        dut = ctx.dut()
+
+        if wait_slave_to(dut, gm.identity) is None:
+            out.append((name, False, "never SLAVE to the tester: %r" % dut.status()))
+            continue
+
+        # graded from a few seconds after the adoption, the servo settled
+        time.sleep(4.0)
+        dut_id = dut.identity()
+        t0 = now_ns()
+        time.sleep(AGING_WINDOW_S)
+        gaps = _aging_gaps(ctx, dut_id, t0, now_ns() - int(AGING_BOUND_S * 1e9))
+        acted = [g for g, a in gaps if a]
+        ok = len(gaps) >= 4 and (len(acted) == len(gaps) if want else not acted)
+        out.append((name, ok, "Announce every %.4f s: the DUT acted as grandmaster in %d of %d gaps (%s)" % (
+            gap, len(acted), len(gaps), fmt_s([g for g, _ in gaps]))))
+
+    return out
+
+
+# G3.15: a grandmaster-capable DUT that followed another grandmaster provides its own time base once that one goes:
+# in its Follow_Up information TLV as grandmaster again, a gmTimeBaseIndicator it did not carry before and the
+# frequency of its time against the grandmaster's it followed, scaledLastGmFreqChange = 2^41 x (rate ratio - 1)
+# (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 10.2.2.1.8-10.2.2.1.10, 11.4.4.3.7-11.4.4.3.9; the bench's
+# grandmaster change). The rate ratio is exact here: the DUT's virtual clock runs at its drift plus its tuning from
+# CLOCK_REALTIME (its status block holds the tuning it keeps as grandmaster), the tester's grandmaster at rate_ppb,
+# moving by drift_ppb_s every second, so its rate at the moment it stops is the one to count from.
+GM_CHANGE_DRIFT_PPB = 20000      # the DUT's own oscillator, 20 ppm fast
+GM_CHANGE_RATE_PPB = 10000       # the tester's grandmaster time, 10 ppm fast
+GM_CHANGE_TOL = 0.5              # the bench's tolerance on the frequency change
+GM_CHANGE_HOST_PPB = 100.0       # below it, an absolute 100 ppb: this host's software timestamps put the DUT's time
+                                 # errors 0.4 to 0.8 us rms about the curve it fits, and the slope at the curve's
+                                 # end carries 27 ppb rms of that (30 runs, the largest 64 ppb), so 100 ppb is
+                                 # about 3.7 times that spread; a rate averaged over the Syncs kept errs 300 ppb
+                                 # and more in G3.15f
+GM_CHANGE_SLAVE_S = 33.0         # SLAVE as long as on the bench (3 s, then 30 s silent): the DUT's 32 s of Syncs
+GM_CHANGE_DRIFTING_PPB_S = 20.0  # G3.15e/f: the grandmaster's rate moves 20 ppb a second, 660 ppb over the 33 s
+
+
+def _fu_infos(ctx: Context, dut_id: bytes, t0: int, t1: int) -> list:
+    caps = ctx.dut_frames(dut_id, types=gptp.FOLLOW_UP, since=t0, until=t1, domain=0)
+    return [c.msg.info for c in caps if getattr(c.msg, "info", None) is not None]
+
+
+def g3_gm_change(ctx: Context, gm_rate_ppb: int = GM_CHANGE_RATE_PPB, fu_delay_s: float = 0.0,
+                 drift_ppb_s: float = 0.0, rel_tol: float = GM_CHANGE_TOL,
+                 ids: tuple = ("G3.15", "G3.15a", "G3.15b")) -> list:
+    """G3.15a/b grandmaster alone, then SLAVE of the tester's grandmaster (its time 10 ppm fast) for 33 s, then that
+    grandmaster stops: as grandmaster again the DUT's Follow_Up TLV carries one gmTimeBaseIndicator, none it carried
+    before (a), and scaledLastGmFreqChange within 50 % (or 100 ppb) of 2^41 x (its time's rate / the grandmaster's -
+    1) (b) (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7, 11.4.4.3.9). The 100 ppb is this host's
+    (GM_CHANGE_HOST_PPB); the board's hardware timestamps, tens of ns, leave the bench's 50 %."""
+    ctx.responder()
+    dut = ctx.dut(drift_ppb=GM_CHANGE_DRIFT_PPB)
+
+    if wait_master(dut) is None:
+        return [(ids[0], False, "never MASTER alone: %r" % dut.status())]
+
+    dut_id = dut.identity()
+    t0 = now_ns()
+    time.sleep(3.0)
+    before = _fu_infos(ctx, dut_id, t0, now_ns())
+
+    gm = ctx.gm(rate_ppb=gm_rate_ppb, fu_delay_s=fu_delay_s, drift_ppb_s=drift_ppb_s)
+
+    if wait_slave_to(dut, gm.identity) is None:
+        return [(ids[0], False, "never SLAVE to the tester: %r" % dut.status())]
+
+    time.sleep(GM_CHANGE_SLAVE_S)
+    gm.send_announce = False
+    gm.send_sync = False
+    gm_ppb = gm.rate_at(time.time_ns())
+
+    if dut.wait_status(is_state(MASTER), ANNOUNCE_TIMEOUT_S[1] + 2) is None:
+        return [(ids[0], False, "never MASTER again: %r" % dut.status())]
+
+    t1 = now_ns()
+    time.sleep(3.0)
+    after = _fu_infos(ctx, dut_id, t1, now_ns())
+    st = dut.status()
+
+    tb, ta = sorted({i.gm_time_base_indicator for i in before}), sorted({i.gm_time_base_indicator for i in after})
+    fa = sorted({i.scaled_last_gm_freq_change for i in after})
+    ok_a = bool(before) and len(ta) == 1 and not (set(ta) & set(tb))
+    out = [(ids[1], ok_a, "gmTimeBaseIndicator %s before (%d Follow_Ups), %s as grandmaster again (%d)" % (
+        tb, len(before), ta, len(after)))]
+
+    ours = 1.0 + (GM_CHANGE_DRIFT_PPB + st.tuning_ppb) * 1e-9
+    theirs = 1.0 + gm_ppb * 1e-9
+    expected = 2.0 ** 41 * (ours / theirs - 1.0)
+    tol = max(rel_tol * abs(expected), 2.0 ** 41 * GM_CHANGE_HOST_PPB * 1e-9)
+    ok_b = len(fa) == 1 and abs(fa[0] - expected) <= tol
+    out.append((ids[2], ok_b, "scaledLastGmFreqChange %s, expected %.0f +/- %.0f (tuning kept %.3f ppb, the DUT's"
+                " oscillator %+d ppb,"
+                " the grandmaster %+.1f ppb as it stopped)" % (fa, expected, tol, st.tuning_ppb, GM_CHANGE_DRIFT_PPB,
+                                                              gm_ppb)))
+    return out
+
+
+def g3_gm_change_late_follow_up(ctx: Context) -> list:
+    """G3.15c/d G3.15 with each Follow_Up 100 ms after its Sync, the grandmaster 30 ppm slow: the tuning the DUT sets
+    on a Sync takes effect when its Follow_Up comes, so the frequency change must count each tuning from then, not
+    from the Sync's receipt (the board's grandmaster change, 12-02: 2^41 x 5.3 ppb sent where 2^41 x -1.6 ppb was
+    measured, the error with the sign of the servo's 12 ppm pull-in)."""
+    return g3_gm_change(ctx, gm_rate_ppb=-30000, fu_delay_s=0.1, ids=("G3.15c", "G3.15c", "G3.15d"))
+
+
+def g3_gm_change_drifting(ctx: Context) -> list:
+    """G3.15e/f G3.15 with the grandmaster's rate moving 20 ppb a second, from 740 ppb under the DUT's oscillator to
+    about the same as it: the frequency change counts the grandmaster's rate when it went, not its average over the
+    Syncs kept, which lags it by their half span, 330 ppb here. Within this host's 100 ppb alone: the tuning the DUT
+    keeps moves its expected change by hundreds of ppb from run to run, and 50 % of that would pass the lag (the
+    board's grandmaster change, 12-02: 2^41 x 9.08 ppb sent where its own last 10 s gave 2^41 x 0.4 ppb, the two
+    boards' oscillators drifting 8 to 19 ppb in 20 s)."""
+    return g3_gm_change(ctx, gm_rate_ppb=GM_CHANGE_DRIFT_PPB - 740, drift_ppb_s=GM_CHANGE_DRIFTING_PPB_S,
+                        rel_tol=0.0, ids=("G3.15e", "G3.15e", "G3.15f"))
+
+
 def g3_sync_info(ctx: Context) -> list:
     """G3.11 only a Sync with its own Follow_Up is sync information (IEEE 802.1AS-2011 11.2.13: a Follow_Up of the
     Sync's sequenceId, before the next Sync); the master information ages on syncReceiptTimeout without it (10.3.10,
@@ -763,6 +1064,69 @@ def g3_sync_info(ctx: Context) -> list:
             mode, took, SYNC_TIMEOUT_S[0], SYNC_TIMEOUT_S[1], st)))
 
     gm.fu_mode = "paired"
+    return out
+
+
+def g3_follow_up_timing(ctx: Context) -> list:
+    """G3.13 a Follow_Up is sync information only within its Sync's interval and before the next Sync (IEEE
+    802.1AS-2011 with Cor1, 11.2.13 Figure 11-6: followUpReceiptTimeoutTime, rcvdSyncPtr the latest Sync); the
+    master information ages on syncReceiptTimeout without it (10.2.7.2.1 d), 10.3.11 Figure 10-13), as when the
+    Sync stops (G3.2b):
+    a: each Follow_Up 150 ms after its Sync, after the next one;
+    b: Sync every 250 ms at logMessageInterval -3 (125 ms), each Follow_Up 200 ms after it: past its interval,
+       with no newer Sync before it;
+    c: Sync every 62.5 ms at logMessageInterval -3, each Follow_Up 80 ms after it: after the next Sync, within its
+       own interval at any heartbeat phase;
+    d, e, f: the same Sync rates with each Follow_Up before the next Sync (60, 60, 30 ms): used, still SLAVE;
+    g: the Follow_Up of every other Sync only: the newer Sync replaces the one whose Follow_Up was lost, its own
+       pair is used (every 250 ms, within syncReceiptTimeout's 375 ms), still SLAVE."""
+    ctx.responder()
+    gm = ctx.gm()
+    dut = ctx.dut()
+    out = []
+
+    cases = (
+        ("G3.13a", "Sync every 125 ms, each Follow_Up 150 ms after it", 0.150, None, True),
+        ("G3.13b", "Sync every 250 ms at logMessageInterval -3, each Follow_Up 200 ms after it", 0.200, 0.250, True),
+        ("G3.13c", "Sync every 62.5 ms at logMessageInterval -3, each Follow_Up 80 ms after it", 0.080, 0.0625, True),
+        ("G3.13d", "Sync every 125 ms, each Follow_Up 60 ms after it", 0.060, None, False),
+        ("G3.13e", "Sync every 250 ms at logMessageInterval -3, each Follow_Up 60 ms after it", 0.060, 0.250, False),
+        ("G3.13f", "Sync every 62.5 ms at logMessageInterval -3, each Follow_Up 30 ms after it", 0.030, 0.0625, False),
+        ("G3.13g", "Sync every 125 ms, the Follow_Up of every other Sync only", 0.0, None, False),
+    )
+
+    for name, what, delay_s, interval_s, ages in cases:
+        gm.fu_mode = "paired"
+        gm.fu_delay_s = 0.0
+        gm.sync_interval_s = None
+
+        if wait_slave_to(dut, gm.identity) is None:
+            out.append((name, False, "never SLAVE to the tester: %r" % dut.status()))
+            continue
+
+        time.sleep(2.0)
+        before = dut.status().syncTimeouts
+        t0 = time.monotonic()
+        gm.fu_mode = "alternate" if name == "G3.13g" else "paired"
+        gm.fu_delay_s = delay_s
+        gm.sync_interval_s = interval_s
+
+        if ages:
+            st = dut.wait_status(lambda s: s.syncTimeouts > before or s.portState != SLAVE, SYNC_TIMEOUT_S[1] + 1,
+                                 poll=0.01)
+            took = time.monotonic() - t0
+            ok = st is not None and SYNC_TIMEOUT_S[0] <= took <= SYNC_TIMEOUT_S[1]
+            out.append((name, ok, "%s: %s after %.3f s (expected %.2f..%.2f), %r" % (
+                what, "reselected" if st is not None else "still SLAVE", took, SYNC_TIMEOUT_S[0],
+                SYNC_TIMEOUT_S[1], st if st is not None else dut.status())))
+        else:
+            moved = dut.wait_status(lambda s: s.syncTimeouts > before or s.portState != SLAVE, 3.0, poll=0.01)
+            out.append((name, moved is None, "%s: %s" % (
+                what, "SLAVE throughout 3 s" if moved is None else "reselected: %r" % moved)))
+
+    gm.fu_mode = "paired"
+    gm.fu_delay_s = 0.0
+    gm.sync_interval_s = None
     return out
 
 
@@ -885,6 +1249,115 @@ def g3_grandmaster(ctx: Context) -> list:
 
 def _path(st) -> str:
     return "none" if st is None else "[" + ", ".join(i.hex() for i in st.path_trace) + "] " + st.state_name
+
+
+def g3_isolated_clock(ctx: Context) -> list:
+    """G3.16 system GM selection survives a disabled physical port.
+
+    IEEE 802.1AS-2011 10.3.12.1.4 b), g), i): select the system vector
+    without a peer, retaining the physical port's DisabledPort role.
+    """
+    out = []
+    variants = (("capable", [], True),
+                ("gm-off", ["ptp gptp gmcapable off"], False),
+                ("priority255", ["ptp priority 255 248"], False),
+                ("slave-only", ["ptp pflags 2"], False))
+    for name, config, capable in variants:
+        dut = ctx.dut(config)
+        dut_id = dut.identity()
+
+        def isolated(st):
+            return (st.portState == DISABLED and not st.asCapable
+                    and bool(st.gmPresent) == capable
+                    and st.gm_identity == (dut_id if capable else bytes(8))
+                    and st.path_trace == ([dut_id] if capable else []))
+
+        st = dut.wait_status(isolated, 2.0)
+        out.append(("G3.16-" + name + "-startup", st is not None,
+                    "no responder: " + _path(dut.status())))
+        start = now_ns()
+        time.sleep(1.0)
+        sent = ctx.dut_frames(dut_id, types=(gptp.SYNC, gptp.FOLLOW_UP, gptp.ANNOUNCE),
+                              since=start, domain=0)
+        out.append(("G3.16-" + name + "-silent", not sent,
+                    "%d master messages without asCapable" % len(sent)))
+
+        resp = ctx.responder()
+        gm = ctx.gm()
+        st = wait_slave_to(dut, gm.identity)
+        out.append(("G3.16-" + name + "-peer", st is not None,
+                    "better peer: " + _path(dut.status())))
+        # Lose asCapable while Ethernet remains up and Announce still arrives.
+        resp.extra_delay_ns = 2 * VETH_NBTHRESH_NS
+        st = dut.wait_status(isolated, ASCAP_DROP_WITHIN_S)
+        out.append(("G3.16-" + name + "-loss", st is not None,
+                    "peer delay above threshold: " + _path(dut.status())))
+        time.sleep(0.3)
+        start = now_ns()
+        time.sleep(1.0)
+        sent = ctx.dut_frames(dut_id, types=(gptp.SYNC, gptp.FOLLOW_UP, gptp.ANNOUNCE),
+                              since=start, domain=0)
+        out.append(("G3.16-" + name + "-loss-silent", not sent,
+                    "%d master messages after asCapable loss" % len(sent)))
+        resp.extra_delay_ns = 0
+        st = wait_slave_to(dut, gm.identity)
+        out.append(("G3.16-" + name + "-return", st is not None,
+                    "peer restored: " + _path(dut.status())))
+        gm.stop()
+        resp.stop()
+        ctx.tester_link(False)
+        try:
+            st = dut.wait_status(lambda x: not x.linkUp and isolated(x), 3.0)
+            out.append(("G3.16-" + name + "-link-down", st is not None,
+                        "link down: " + _path(dut.status())))
+        finally:
+            ctx.tester_link(True)
+        st = dut.wait_status(lambda x: x.linkUp and isolated(x), 3.0)
+        out.append(("G3.16-" + name + "-link-return", st is not None,
+                    "link restored without peer: " + _path(dut.status())))
+        dut.stop()
+    return out
+
+
+def g3_isolated_time_base(ctx: Context) -> list:
+    """G3.17 a peer loss changes our time base once, even through DISABLED."""
+    resp = ctx.responder()
+    dut = ctx.dut()
+    if wait_master(dut) is None:
+        return [("G3.17", False, "never MASTER alone")]
+    dut_id = dut.identity()
+    start = now_ns()
+    time.sleep(1.0)
+    before = {i.gm_time_base_indicator for i in _fu_infos(ctx, dut_id, start, now_ns())}
+    gm = ctx.gm()
+    if wait_slave_to(dut, gm.identity) is None:
+        return [("G3.17", False, "never SLAVE to peer")]
+    time.sleep(1.0)
+    resp.extra_delay_ns = 2 * VETH_NBTHRESH_NS
+    if dut.wait_status(lambda st: st.portState == DISABLED, ASCAP_DROP_WITHIN_S) is None:
+        return [("G3.17", False, "never DISABLED after peer loss")]
+    gm.stop()
+    resp.extra_delay_ns = 0
+    if wait_master(dut) is None:
+        return [("G3.17", False, "never MASTER after peer loss")]
+    start = now_ns()
+    time.sleep(1.0)
+    after = {i.gm_time_base_indicator for i in _fu_infos(ctx, dut_id, start, now_ns())}
+    want = {(value + 1) & 0xffff for value in before}
+    out = [("G3.17a", len(before) == 1 and after == want,
+            "Follow_Up time base %s before, %s after peer loss, expected %s" % (before, after, want))]
+    ctx.tester_link(False)
+    try:
+        down = dut.wait_status(lambda st: not st.linkUp, 3.0)
+    finally:
+        ctx.tester_link(True)
+    ready = wait_master(dut)
+    start = now_ns()
+    time.sleep(1.0)
+    again = {i.gm_time_base_indicator for i in _fu_infos(ctx, dut_id, start, now_ns())}
+    out.append(("G3.17b", down is not None and ready is not None and bool(after) and again == after,
+                "local GM through link flap: time base %s then %s" % (after, again)))
+    return out
 
 
 def g3_path_trace(ctx: Context) -> list:
@@ -1412,17 +1885,26 @@ CHECKS = [
     ("g2-cadence", g2_cadence),
     ("g2-rate-delay", g2_rate_delay),
     ("g2-latency", g2_latency),
+    ("g2-latency-speed", g2_latency_speed),
     ("g2-ascapable", g2_ascapable),
+    ("g2-cease", g2_cease),
     ("g2-responder", g2_responder),
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),
+    ("g3-aging-instant", g3_aging_instant),
+    ("g3-gm-change", g3_gm_change),
+    ("g3-gm-change-late-follow-up", g3_gm_change_late_follow_up),
+    ("g3-gm-change-drifting", g3_gm_change_drifting),
     ("g3-sync-info", g3_sync_info),
+    ("g3-follow-up-timing", g3_follow_up_timing),
     ("g3-slave-silent", g3_slave_silent),
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),
     ("g3-mean-intervals", g3_mean_intervals),
     ("g3-header-quality", g3_header_quality),
     ("g3-gm-timescale", g3_gm_timescale),
+    ("g3-isolated-clock", g3_isolated_clock),
+    ("g3-isolated-time-base", g3_isolated_time_base),
     ("g3-path-trace", g3_path_trace),
     ("g3-path-retain", g3_path_retain),
     ("g4-signaling", g4_signaling),

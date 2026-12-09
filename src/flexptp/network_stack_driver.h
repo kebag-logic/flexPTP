@@ -67,6 +67,17 @@ void ptp_nsd_igmp_join_leave(bool join);
  */
 void ptp_nsd_link_state_changed(bool up);
 
+/**
+ * Report a change of the link state, and the speed the link came up at, to
+ * the core: ptp_nsd_link_state_changed() for a driver that can also read the
+ * link's speed. The core then uses that speed's latencies
+ * (ptp_set_speed_latency()). From any thread.
+ *
+ * @param up true if the link is up
+ * @param speed_mbps the link's speed in Mb/s when up, 0 if not known
+ */
+void ptp_nsd_link_changed(bool up, uint32_t speed_mbps);
+
 #ifdef __cplusplus
 }
 #endif

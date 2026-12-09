@@ -38,16 +38,47 @@ int32_t ptp_get_clock_offset();
  * and the medium (IEEE 802.1AS-2011 8.4.3, its NOTE 2): every egress timestamp is taken egress_ns later, and every
  * ingress timestamp ingress_ns earlier. 0 and 0 (the default) take the timestamps as the hardware gives them.
  *
+ * These hold at any link speed that has none of its own (ptp_set_speed_latency()).
+ *
  * @param ingress_ns ingressLatency in nanoseconds
  * @param egress_ns egressLatency in nanoseconds
  */
 void ptp_set_latency(int32_t ingress_ns, int32_t egress_ns);
 
 /**
+ * Set the latencies at one link speed, as ptp_set_latency() does for any: a PHY's latencies differ from one speed to
+ * another. They hold while the link is up at that speed, as the Network Stack Driver reports it
+ * (ptp_nsd_link_changed()).
+ *
+ * @param speed_mbps the link speed in Mb/s, not 0
+ * @param ingress_ns ingressLatency in nanoseconds
+ * @param egress_ns egressLatency in nanoseconds
+ * @return false if PTP_LINK_SPEED_LATENCIES other speeds already have theirs
+ */
+bool ptp_set_speed_latency(uint32_t speed_mbps, int32_t ingress_ns, int32_t egress_ns);
+
+/**
+ * The latencies in use: the link speed's own, or else those for any speed.
+ *
  * @param pIngress_ns ingressLatency in nanoseconds
  * @param pEgress_ns egressLatency in nanoseconds
+ * @return the link speed in Mb/s they were chosen for, 0 if it is not known
  */
-void ptp_get_latency(int32_t *pIngress_ns, int32_t *pEgress_ns);
+uint32_t ptp_get_latency(int32_t *pIngress_ns, int32_t *pEgress_ns);
+
+/**
+ * The latencies set (ptp_set_latency(), ptp_set_speed_latency()), those for any speed first.
+ *
+ * @param index 0 for those of any speed, then 1 to PTP_LINK_SPEED_LATENCIES
+ * @param pLatency the latencies and their speed, speed_mbps 0 for any
+ * @return false past the last set
+ */
+bool ptp_get_set_latency(uint32_t index, PtpLinkLatency *pLatency);
+
+/**
+ * Choose the latencies in use for the link speed the core last saw, after a setting or the speed changed.
+ */
+void ptp_apply_latency(void);
 
 /**
  * Make the PTP engine to expect messages from a particular master.

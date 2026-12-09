@@ -74,6 +74,15 @@ bool ptp_gptp_get_path_retain(void) {
     return S.gptp.pathRetain;
 }
 
+void ptp_gptp_set_cease(uint16_t seconds) {
+    S.gptp.ceaseS = seconds;
+    apply();
+}
+
+uint16_t ptp_gptp_get_cease(void) {
+    return S.gptp.ceaseS;
+}
+
 // ---- reverse sync ----
 
 void ptp_rsync_enable(bool en) {
@@ -118,4 +127,13 @@ void ptp_rsync_set_interval_ms(uint32_t ms) {
 
 uint32_t ptp_rsync_get_interval_ms(void) {
     return S.gptp.rsync.interval_ms;
+}
+
+void ptp_gptp_set_pdelay_2011(bool enabled) {
+    S.gptp.pdelay2011 = enabled;
+    apply();
+}
+
+bool ptp_gptp_get_pdelay_2011(void) {
+    return S.gptp.pdelay2011;
 }

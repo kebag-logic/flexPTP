@@ -11,6 +11,9 @@
 //   LISTENING  otherwise, and for announceReceiptTimeout after the port comes
 //              up, before it takes the grandmaster role.
 //
+// A disabled physical port does not remove a grandmaster-capable local
+// clock from system GM selection (IEEE 802.1AS-2011 10.3.12.1.4 b), g), i)).
+//
 // The master information ages out on announceReceiptTimeout or
 // syncReceiptTimeout. Sync and Follow_Up count only from the port that sent
 // the selected Announce.
@@ -26,6 +29,7 @@
 #include "ptp_core.h"
 #include "ptp_defs.h"
 #include "slave.h"
+#include "timeutils.h"
 
 ///\cond 0
 #define S (gPtpCoreState)
@@ -126,6 +130,11 @@ static uint32_t listen_ticks(void) {
 
 static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
     if (gm != B.gmIdentity) {
+        // Taking over a received time base also happens with a disabled port.
+        // Update once here, not again when that physical port becomes MASTER.
+        if (B.gmIdentity != 0 && gm == S.hwoptions.clockIdentity) {
+            ptp_gptp_new_time_base();
+        }
         B.gmIdentity = gm;
         B.gmChanges++;
 
@@ -185,7 +194,8 @@ void ptp_gptp_bmca_reselect(void) {
         B.listenTmr = 0;
     }
 
-    // the grandmaster this role implies
+    // System GM selection is independent of the physical port role.
+    // Without usable received information, the local vector remains eligible.
     switch (state) {
     case PTP_BMCA_SLAVE:
         set_grandmaster(B.master.gmIdentity, &B.master);
@@ -194,7 +204,11 @@ void ptp_gptp_bmca_reselect(void) {
         set_grandmaster(own.gmIdentity, &own);
         break;
     default:
-        set_grandmaster(0, NULL);
+        if (gm_capable()) {
+            set_grandmaster(own.gmIdentity, &own);
+        } else {
+            set_grandmaster(0, NULL);
+        }
         break;
     }
 
@@ -261,6 +275,44 @@ void ptp_gptp_bmca_tick(void) {
 }
 
 // ---- reception ----
+
+/**
+ * A received message's receipt time on our clock, in ns: its timestamp, or our clock now for a message the port gave
+ * none.
+ */
+static int64_t receipt_ns(const RawPtpMessage *pRawMsg) {
+    if ((pRawMsg->ts.sec != 0) || (pRawMsg->ts.nanosec != 0)) {
+        return nsI(&pRawMsg->ts);
+    }
+
+    TimestampU now;
+    PTP_HW_GET_TIME(&now);
+
+    return (int64_t)nsU(&now);
+}
+
+/**
+ * Has the announce receipt timeout instant of the master's last Announce passed at rxNs? The instant is
+ * announceReceiptTimeout intervals of the master's Announce after that Announce's receipt (IEEE 802.1AS-2011 10.3.11
+ * Figure 10-13, 10.6.3.2), and an Announce received at the instant does not refresh the port: the timeout wins the tie
+ * (owner ruling 2026-11-05; Figure 10-13 ages at currentTime >= announceReceiptTimeoutTime). The heartbeat's
+ * count ages the information when no Announce comes; this ages it when one comes at or past the instant, before the
+ * heartbeat's next tick.
+ *
+ * At the instant is within PTP_GPTP_ANNOUNCE_TIE_NS before it: where the port stamps no general message, both receipt
+ * times are software timestamps, and the kernel's receive latency is not the same for the two, so an Announce at the
+ * instant could read just before it. Milan v1.2 4.2.6.2.3 Table 4.2 allows the timeout from 2.7 s at a 1 s interval.
+ */
+static bool announce_aged_at(int64_t rxNs) {
+    if (B.announceRxNs == 0) {
+        return false;
+    }
+
+    int64_t intervalNs = (B.masterLogAnnounce >= 0) ? (1000000000LL << B.masterLogAnnounce)
+                                                     : (1000000000LL >> -B.masterLogAnnounce);
+
+    return (rxNs - B.announceRxNs) >= (PTP_GPTP_ANNOUNCE_RECEIPT_TIMEOUT * intervalNs) - PTP_GPTP_ANNOUNCE_TIE_NS;
+}
 
 void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) {
     // a port that is not asCapable takes no Announce
@@ -343,9 +395,24 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.announceRx++;
     PTP_IUEV(PTP_UEV_ANNOUNCE_RECVED);
 
+    int64_t rxNs = receipt_ns(pRawMsg);
+
     bool fromMaster = B.infoValid &&
                       (v.senderIdentity == B.master.senderIdentity) &&
                       (v.senderPort == B.master.senderPort);
+
+    // the selected master's Announce at or past its timeout instant: the information aged first, and this Announce
+    // is new information, as from any port (the port is grandmaster in between, and announces at once)
+    if (fromMaster && announce_aged_at(rxNs)) {
+        B.announceTimeouts++;
+
+        CLILOG(S.logging.logid && S.logging.bmca, "[LOG-BMCA] ");
+        CLILOG(S.logging.bmca, "announce receipt timeout at the Announce's receipt: the master information is aged\n");
+
+        B.infoValid = false;
+        ptp_gptp_bmca_reselect();
+        fromMaster = false;
+    }
 
     // the selected master's port updates its information, whatever it says;
     // another port replaces it only with better information
@@ -363,6 +430,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;
+    B.announceRxNs = rxNs;
 
     if (!fromMaster) {
         // a new master: its Syncs are awaited from now
@@ -385,10 +453,13 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         return;
     }
 
-    // sync information is a Sync and the Follow_Up of its sequenceId, before the next Sync (IEEE 802.1AS-2011
-    // 11.2.13): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another one's does not
+    // sync information is a Sync and the Follow_Up of its sequenceId, before the next Sync and within the Sync's
+    // interval, its followUpReceiptTimeoutTime (IEEE 802.1AS-2011 with Cor1, 11.2.13 Figure 11-6; here to the
+    // heartbeat): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another one's does not
     if (pHeader->messageType == PTP_MT_Sync) {
         B.syncSeq = pHeader->sequenceID;
+        B.syncLog = pHeader->logMessagePeriod;
+        B.syncTick = S.ticks;
         B.syncPending = true;
 
         // the master's Sync interval paces the reverse sync
@@ -397,7 +468,8 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
             ptp_gptp_rsync_update();
         }
     } else {
-        if (B.syncPending && (pHeader->sequenceID == B.syncSeq)) {
+        if (B.syncPending && (pHeader->sequenceID == B.syncSeq) &&
+            ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog))) {
             B.syncTmr = 0;
         }
         B.syncPending = false;
