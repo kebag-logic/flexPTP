@@ -604,7 +604,9 @@ typedef struct {
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce
-    uint32_t syncTmr;              ///< ticks since its last Sync
+    uint32_t syncTmr;              ///< ticks since its last sync information (a Sync and its Follow_Up)
+    uint16_t syncSeq;              ///< the sequenceId of the last Sync, while its Follow_Up is awaited
+    bool syncPending;              ///< a Sync awaits its Follow_Up
     uint32_t listenTmr;            ///< ticks spent in LISTENING
     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none
     uint32_t gmChanges;            ///< grandmaster changes since start

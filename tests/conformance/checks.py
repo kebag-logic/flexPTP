@@ -733,6 +733,39 @@ def g3_timeouts(ctx: Context) -> list:
     return out
 
 
+def g3_sync_info(ctx: Context) -> list:
+    """G3.11 only a Sync with its own Follow_Up is sync information (IEEE 802.1AS-2011 11.2.13: a Follow_Up of the
+    Sync's sequenceId, before the next Sync); the master information ages on syncReceiptTimeout without it (10.3.10,
+    3 Sync intervals), as when the Sync stops (G3.2b):
+    a: Sync with no Follow_Up;
+    b: every Follow_Up with a sequenceId not its Sync's."""
+    ctx.responder()
+    gm = ctx.gm()
+    dut = ctx.dut()
+    out = []
+
+    for name, mode in (("G3.11a", "none"), ("G3.11b", "wrong_seq")):
+        gm.fu_mode = "paired"
+
+        if wait_slave_to(dut, gm.identity) is None:
+            out.append((name, False, "never SLAVE to the tester: %r" % dut.status()))
+            continue
+
+        time.sleep(2.0)
+        before = dut.status().syncTimeouts
+        t0 = time.monotonic()
+        gm.fu_mode = mode
+        st = dut.wait_status(lambda s: s.syncTimeouts > before or s.portState != SLAVE, SYNC_TIMEOUT_S[1] + 1,
+                             poll=0.01)
+        took = time.monotonic() - t0
+        ok = st is not None and SYNC_TIMEOUT_S[0] <= took <= SYNC_TIMEOUT_S[1]
+        out.append((name, ok, "Sync on, Follow_Up %s: reselected after %.3f s (expected %.2f..%.2f), %r" % (
+            mode, took, SYNC_TIMEOUT_S[0], SYNC_TIMEOUT_S[1], st)))
+
+    gm.fu_mode = "paired"
+    return out
+
+
 def g3_foreign_sync(ctx: Context) -> list:
     """G3.3 Sync/Follow_Up from another port identity do not move the clock."""
     ctx.responder()
@@ -1338,6 +1371,7 @@ CHECKS = [
     ("g2-responder", g2_responder),
     ("g3-bmca", g3_bmca),
     ("g3-timeouts", g3_timeouts),
+    ("g3-sync-info", g3_sync_info),
     ("g3-slave-silent", g3_slave_silent),
     ("g3-foreign-sync", g3_foreign_sync),
     ("g3-grandmaster", g3_grandmaster),
