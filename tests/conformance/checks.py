@@ -768,7 +768,7 @@ def _path(st) -> str:
 
 
 def g3_path_trace(ctx: Context) -> list:
-    """G3.6 the status block's path trace (IEEE 802.1AS-2020 10.3.8.23): as
+    """G3.6 the status block's path trace (IEEE 802.1AS-2020 10.3.9.23): as
     grandmaster the DUT alone; as SLAVE to a grandmaster one bridge away, the
     bridge's Announce path trace and then the DUT."""
     ctx.responder()

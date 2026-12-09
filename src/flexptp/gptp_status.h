@@ -89,7 +89,7 @@ typedef struct {
     uint16_t _r4;
     uint32_t _r5;
     /// The clockIdentity of each time-aware system from the grandmaster to
-    /// us, the grandmaster first and ours last (IEEE 802.1AS-2020 10.3.8.23):
+    /// us, the grandmaster first and ours last (IEEE 802.1AS-2020 10.3.9.23):
     /// as SLAVE the selected master's Announce path trace, first
     /// PTP_GPTP_PATH_TRACE_MAX entries, then ours; as grandmaster ours alone.
     uint64_t pathTrace[PTP_GPTP_STATUS_PATH_MAX];

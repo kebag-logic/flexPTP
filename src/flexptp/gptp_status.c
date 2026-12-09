@@ -33,7 +33,7 @@ static pthread_mutex_t sStatusLock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
 /**
- * The path from the grandmaster to us (IEEE 802.1AS-2020 10.3.8.23): as
+ * The path from the grandmaster to us (IEEE 802.1AS-2020 10.3.9.23): as
  * SLAVE the selected master's Announce path trace and then us, as the
  * grandmaster us alone. Nothing while no grandmaster is known, nor as SLAVE
  * to a master whose Announce carries no path trace: that path is unknown.
