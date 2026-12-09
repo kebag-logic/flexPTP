@@ -17,11 +17,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ptp_types.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define PTP_GPTP_STATUS_VERSION (1) ///< bumped on any layout change of PtpGptpStatus
+#define PTP_GPTP_STATUS_VERSION (3) ///< bumped on any layout change of PtpGptpStatus
+#define PTP_GPTP_STATUS_PATH_MAX (PTP_GPTP_PATH_TRACE_MAX + 1) ///< pathTrace's entries: those received, then us
 
 /**
  * @brief The gPTP state of the port. Identities are in host order: the
@@ -82,6 +85,17 @@ typedef struct {
     uint16_t _r3;
     uint32_t rsyncInterval_us; ///< its transmission interval
     uint32_t rsyncSent;        ///< reverse Sync/Follow_Up pairs sent
+
+    // ---- path trace (layout 2; 63 entries from layout 3, 17 before) ----
+    uint16_t pathTraceN; ///< entries in pathTrace, 0 while no grandmaster or no path to it is known
+    uint16_t _r4;
+    uint32_t _r5;
+    /// The clockIdentity of each time-aware system from the grandmaster to
+    /// us, the grandmaster first and ours last (IEEE 802.1AS-2020 10.3.9.23):
+    /// as SLAVE the selected master's Announce path trace, then ours, and none
+    /// for a trace of more than PTP_GPTP_PATH_TRACE_MAX entries; as grandmaster
+    /// ours alone.
+    uint64_t pathTrace[PTP_GPTP_STATUS_PATH_MAX];
 } PtpGptpStatus;
 
 /**

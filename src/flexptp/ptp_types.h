@@ -163,7 +163,9 @@ typedef enum {
     PTP_MC_GENERAL = 1 ///< General Message Class
 } PtpMessageClass;
 
-#define MAX_PTP_MSG_SIZE (128) ///< Maximum PTP message size
+#ifndef MAX_PTP_MSG_SIZE
+#define MAX_PTP_MSG_SIZE (128) ///< Maximum PTP message size; a port's flexptp_options.h may raise it
+#endif
 
 /**
  * @brief Raw PTP message structure.
@@ -506,7 +508,12 @@ typedef enum { PTP_FC_IDLE = 0,                    ///< Fast correction algorith
 
 #define PTP_GPTP_NRR_WINDOW (8)        ///< Pdelay exchanges spanned by a neighborRateRatio measurement
 #define PTP_GPTP_DELAY_FILTER_LEN (7)  ///< samples in the meanLinkDelay median filter
-#define PTP_GPTP_PATH_TRACE_MAX (16)   ///< path trace entries kept from an Announce
+/// Path trace entries an Announce of MAX_PTP_MSG_SIZE carries (its 4-octet TLV header, 8 octets each).
+#define PTP_GPTP_PATH_TRACE_ROOM ((MAX_PTP_MSG_SIZE - PTP_PCKT_SIZE_ANNOUNCE - 4) / 8)
+/// Path trace entries kept from an Announce: what a message holds, at most 62. IEEE 802.1AS-2020
+/// 10.3.9.23 allows up to 179 on 802.3; 62, and this system after them, make 63, the most one IEEE
+/// 1722.1-2021 GET_AS_PATH response carries (control_data_length 524). A longer trace keeps none.
+#define PTP_GPTP_PATH_TRACE_MAX (PTP_GPTP_PATH_TRACE_ROOM < 62 ? PTP_GPTP_PATH_TRACE_ROOM : 62)
 
 /**
  * @brief A (t3, t4) pair of a completed Pdelay exchange: the responder's

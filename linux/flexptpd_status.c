@@ -91,6 +91,13 @@ int main(int argc, char *argv[]) {
     printf("rsyncDomain %u\n", st.rsyncDomain);
     printf("rsyncInterval_us %" PRIu32 "\n", st.rsyncInterval_us);
     printf("rsyncSent %" PRIu32 "\n", st.rsyncSent);
+    printf("pathTraceN %u\n", st.pathTraceN);
+
+    for (unsigned i = 0; i < st.pathTraceN && i < PTP_GPTP_STATUS_PATH_MAX; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "pathTrace%u", i);
+        print_identity(key, st.pathTrace[i]);
+    }
 
     flexptpd_shm_close(pShm);
 

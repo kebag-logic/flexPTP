@@ -28,7 +28,8 @@ import time
 from typing import Optional
 
 MAGIC = b"FLXPTPD\0"
-LAYOUT = 1
+LAYOUT = 3
+PATH_MAX = 63                            # PTP_GPTP_STATUS_PATH_MAX
 
 # PtpBmcaFsmState
 PORT_STATES = {
@@ -98,6 +99,11 @@ class PtpGptpStatus(ctypes.Structure):
         ("_r3", ctypes.c_uint16),
         ("rsyncInterval_us", ctypes.c_uint32),
         ("rsyncSent", ctypes.c_uint32),
+
+        ("pathTraceN", ctypes.c_uint16),
+        ("_r4", ctypes.c_uint16),
+        ("_r5", ctypes.c_uint32),
+        ("pathTrace", ctypes.c_uint64 * PATH_MAX),
     ]
 
 
@@ -126,6 +132,7 @@ class Status:
 
         self.own_identity = raw.ownIdentity.to_bytes(8, "big")
         self.gm_identity = raw.gmIdentity.to_bytes(8, "big")
+        self.path_trace = [raw.pathTrace[i].to_bytes(8, "big") for i in range(min(raw.pathTraceN, PATH_MAX))]
         self.state_name = PORT_STATES.get(raw.portState, str(raw.portState))
 
     def __repr__(self) -> str:
@@ -214,7 +221,8 @@ int main(void) {
 
 
 def check_layout(src_dir: str) -> tuple:
-    """(ok, detail): the ctypes mirror against src/flexptp/gptp_status.h."""
+    """(ok, detail): the ctypes mirror against src/flexptp/gptp_status.h, with the Linux daemon's options
+    (linux/flexptp_options.h): the status block is its own, and its message size sets the path trace's room."""
     cc = shutil.which("cc") or shutil.which("gcc")
 
     if cc is None:
@@ -230,7 +238,8 @@ def check_layout(src_dir: str) -> tuple:
         with open(c_file, "w") as f:
             f.write(probe)
 
-        r = subprocess.run([cc, "-I", src_dir, "-o", exe, c_file], capture_output=True, text=True)
+        linux_dir = os.path.join(os.path.dirname(src_dir), "linux")
+        r = subprocess.run([cc, "-I", src_dir, "-I", linux_dir, "-o", exe, c_file], capture_output=True, text=True)
 
         if r.returncode != 0:
             return False, "probe did not compile: " + r.stderr.strip()[:300]
@@ -296,6 +305,9 @@ def _selftest() -> int:
     st.gmIdentity = int.from_bytes(bytes.fromhex("3cc0c6fffefe0210"), "big")
     st.meanLinkDelay_ns = 203
     st.neighborRateRatio = 1.000001
+    st.pathTraceN = 2
+    st.pathTrace[0] = st.gmIdentity
+    st.pathTrace[1] = st.ownIdentity
 
     try:
         write_block(path, st)
@@ -303,6 +315,8 @@ def _selftest() -> int:
         check("snapshot read back", s is not None and s.portState == SLAVE and s.asCapable == 1
               and s.gm_identity == bytes.fromhex("3cc0c6fffefe0210") and s.meanLinkDelay_ns == 203,
               repr(s))
+        check("path trace read back, the grandmaster first",
+              s is not None and s.path_trace == [s.gm_identity, s.own_identity], repr(s and s.path_trace))
 
         write_block(path, st, seq=3)
         check("odd seqlock reads as busy", StatusReader(name).read(retries=3) is None)

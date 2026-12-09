@@ -62,6 +62,7 @@ add_executable(flexptpd-status
 target_compile_definitions(flexptpd-status PUBLIC ${DEFS})
 target_compile_options(flexptpd-status PRIVATE -Wall -Wextra)
 target_link_libraries(flexptpd-status rt)
-target_include_directories(flexptpd-status PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../src)
+# the daemon's options too: its message size sets the status block's path trace (gptp_status.h)
+target_include_directories(flexptpd-status PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../src ${CMAKE_CURRENT_LIST_DIR})
 
 install(TARGETS flexptpd flexptpd-status RUNTIME DESTINATION bin)
