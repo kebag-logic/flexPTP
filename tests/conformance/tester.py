@@ -451,10 +451,12 @@ class GrandMaster:
     it) and sync_interval_s (Sync sent this often while its logMessageInterval
     stays log_sync; None: as log_sync says). These three may also be given
     here, so that the first Sync already follows them. announce_interval_s
-    does for Announce what sync_interval_s does for Sync. rate_ppb makes the
-    grandmaster time run that much faster than CLOCK_REALTIME from the
-    grandmaster's start, and drift_ppb_s moves that rate by as much every
-    second from then on (an oscillator that drifts).
+    does for Announce what sync_interval_s does for Sync, as the least gap:
+    each Announce goes that long after the one before it was sent, so a late
+    one never shortens the next gap. rate_ppb makes the grandmaster time run
+    that much faster than CLOCK_REALTIME from the grandmaster's start, and
+    drift_ppb_s moves that rate by as much every second from then on (an
+    oscillator that drifts).
     """
 
     def __init__(self, ep: Endpoint, *, identity: Optional[bytes] = None, port: int = 1,
@@ -591,7 +593,11 @@ class GrandMaster:
                     if self.send_announce:
                         self._announce()
 
-                    next_ann += self.announce_interval_s or gptp.log_interval_s(self.log_announce)
+                    if self.announce_interval_s:
+                        # counted from this Announce, not on a schedule: a late one must not shorten the next gap
+                        next_ann = time.monotonic() + self.announce_interval_s
+                    else:
+                        next_ann += gptp.log_interval_s(self.log_announce)
 
                 if now >= next_sync:
                     if self.send_sync:

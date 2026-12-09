@@ -26,6 +26,22 @@ LINK_MAX_NS = 50_000          # veth with software timestamps
 RATE_TOL_PPM = 5.0            # 20 exchanges over 2 s, software timestamps
 TE_TOL_NS = 30_000
 
+ANN_SPACING_S = 0.2           # an explicit Announce spacing
+ANN_LATE_S = 0.05             # one Announce that late, as a loaded host can wake
+ANN_GAP_TOL_S = 0.002         # software receive timestamps
+
+
+class LateAnnounce(GrandMaster):
+    """A grandmaster whose second Announce goes ANN_LATE_S late."""
+
+    def _announce(self) -> None:
+        self.announces = getattr(self, "announces", 0) + 1
+
+        if self.announces == 2:
+            time.sleep(ANN_LATE_S)
+
+        super()._announce()
+
 
 def main() -> int:
     if_a, if_b = sys.argv[1], sys.argv[2]
@@ -116,6 +132,18 @@ def main() -> int:
               "%d Announce, %r" % (len(anns), anns[0].msg.vector() if anns else None))
 
         rx.stop()
+
+        # ---- an explicit Announce spacing is the least gap: a late Announce must not shorten the next one ----
+        since = time.clock_gettime_ns(time.CLOCK_REALTIME)
+        g = LateAnnounce(a, domain=20, announce_interval_s=ANN_SPACING_S)
+        time.sleep(1.0)
+        g.stop()
+
+        anns = b.frames(types=gptp.ANNOUNCE, domain=20, since=since)
+        gaps = [(y.ts - x.ts) / 1e9 for x, y in zip(anns, anns[1:])]
+        check("Announce every %.1f s, the second %.2f s late: no gap shorter" % (ANN_SPACING_S, ANN_LATE_S),
+              len(gaps) >= 3 and min(gaps) >= ANN_SPACING_S - ANN_GAP_TOL_S,
+              "gaps %s s" % ["%.4f" % x for x in gaps])
 
         # ---- the grandmaster's Follow_Up modes, each on a domain of its own (2, 3, ...) ----
         def follow_ups(mode: str, delay_s: float, interval_s=None) -> list:
