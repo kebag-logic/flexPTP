@@ -54,6 +54,7 @@ int main(int argc, char *argv[]) {
                             : "?";
 
     printf("updates %" PRIu32 "\n", st.updates);
+    printf("steps %" PRIu32 "\n", atomic_load(&pShm->steps));
     printf("portState %s\n", state);
     printf("linkUp %u\n", st.linkUp);
     printf("asCapable %u\n", st.asCapable);

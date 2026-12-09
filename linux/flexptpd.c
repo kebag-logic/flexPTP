@@ -177,6 +177,15 @@ static bool shm_create(void) {
 }
 
 /**
+ * Count a step of the clock in the block's header, as it begins and once it
+ * is done (nsd_linux.h): outside the seqlock, so a reader sees it at once.
+ */
+static void shm_count_step(bool done) {
+    (void)done;
+    atomic_fetch_add(&sShm->steps, 1);
+}
+
+/**
  * Write a status under the seqlock.
  */
 static void shm_write(const PtpGptpStatus *pSt) {
@@ -229,6 +238,8 @@ static void shm_start(void) {
         return;
     }
 
+    linux_nsd_set_step_hook(shm_count_step);
+
     atomic_store(&sStopPublisher, false);
 
     sPublisherRunning = (pthread_create(&sPublisher, NULL, publisher_thread, NULL) == 0);
@@ -245,6 +256,7 @@ static void shm_stop(void) {
     }
 
     if (sShm != NULL) {
+        linux_nsd_set_step_hook(NULL);
         munmap(sShm, sizeof(FlexptpdShm));
         shm_unlink(sShmPath);
         sShm = NULL;

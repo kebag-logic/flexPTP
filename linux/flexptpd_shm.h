@@ -13,6 +13,12 @@
  * refreshes it whenever the core's snapshot changes (PtpGptpStatus.updates,
  * about once per heartbeat) and removes it on a clean exit. A reader that
  * still holds the mapping of a removed block sees `updates` stop moving.
+ *
+ * `steps` counts the steps of the clock (PTP_SET_CLOCK) outside the seqlock,
+ * at the moment each happens: one more as a step begins, one more once it is
+ * done, so it is odd while one is in progress. A reader that stamps with the
+ * clock, by a model of it it measures now and then, learns of a step there,
+ * at once, with one load, and not at its next measurement.
  ******************************************************************************
  */
 
@@ -45,7 +51,7 @@ typedef struct {
     uint32_t layout;       ///< PTP_GPTP_STATUS_VERSION of the status below
     _Atomic uint32_t seq;  ///< seqlock: odd while the status is being written
     uint32_t size;         ///< sizeof(PtpGptpStatus)
-    uint32_t _r;           ///< reserved, 0
+    _Atomic uint32_t steps; ///< steps of the clock: +1 as one begins, +1 once done (odd: one in progress)
     PtpGptpStatus status;  ///< the gPTP status
 } FlexptpdShm;
 
