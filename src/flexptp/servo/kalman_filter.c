@@ -116,11 +116,6 @@ static void mtx_unit(mtx m) {
         m[i][j] = i == j;)
 }
 
-static void vec_copy(vec r, vec v) {
-    VEC_ELEMENTWISE(
-        r[i] = v[i];)
-}
-
 static void vec_add(vec r, vec a, vec b) {
     VEC_ELEMENTWISE(
         r[i] = a[i] + b[i];)
@@ -287,7 +282,8 @@ void kalman_filter_reset() {
 
 static void insert_DT(double DT) {
     A[0][1] = DT;
-    B[0][1] = -DT;
+    // A positive frequency adjustment increases both local phase and skew.
+    B[0][1] = DT;
 
     Q[0][0] = DT * sigma_theta_squared;
     Q[1][1] = DT * sigma_gamma_squared;
@@ -329,7 +325,9 @@ float kalman_filter_run(int32_t dt, PtpServoAuxInput *pAux) {
 
     if (cycle == 1) {
         mtx_copy(P, Q); // P(1|0) = Q
-        vec_copy(x, z); // x = z
+        // Prediction below advances the previous phase to this Sync.
+        x[0] = (double)dt_prev * 1E-9;
+        x[1] = skew;
     }
 
     // prediction equations
