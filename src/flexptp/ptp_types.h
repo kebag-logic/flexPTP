@@ -622,6 +622,7 @@ typedef struct {
     uint16_t syncSeq;              ///< the sequenceId of the last Sync, while its Follow_Up is awaited
     int8_t syncLog;                ///< its logMessageInterval
     uint32_t syncTick;             ///< the tick it was received at
+    int64_t syncRxNs;              ///< the time it was received at on our clock [ns]
     bool syncPending;              ///< a Sync awaits its Follow_Up
     uint32_t listenTmr;            ///< ticks spent in LISTENING
     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none

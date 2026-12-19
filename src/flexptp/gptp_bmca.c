@@ -608,8 +608,9 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
     }
 
     // sync information is a Sync and the Follow_Up of its sequenceId, before the next Sync and within the Sync's
-    // interval, its followUpReceiptTimeoutTime (IEEE 802.1AS-2011 with Cor1, 11.2.13 Figure 11-6; here to the
-    // heartbeat): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another one's does not
+    // interval, its followUpReceiptTimeoutTime (IEEE 802.1AS-2011 with Cor1, 11.2.13 Figure 11-6; an end station
+    // measures it to the heartbeat): only that restarts syncReceiptTimeout; a Sync alone, a late Follow_Up or another
+    // one's does not, and a bridge discards them
     if (pHeader->messageType == PTP_MT_Sync) {
         B.syncSeq = pHeader->sequenceID;
         B.syncLog = pHeader->logMessagePeriod;
@@ -617,6 +618,7 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         B.syncPending = true;
 
         // the master's Sync interval paces the reverse sync
+        B.syncRxNs = nsI(&pRawMsg->ts);
         if (B.masterLogSync != pHeader->logMessagePeriod) {
             B.masterLogSync = pHeader->logMessagePeriod;
             ptp_gptp_rsync_update();
@@ -626,8 +628,17 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         ptp_gptp_bridge_sync(pRawMsg, pHeader);
 #endif
     } else {
-        if (B.syncPending && (pHeader->sequenceID == B.syncSeq) &&
-            ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog))) {
+        bool inTime = B.syncPending && (pHeader->sequenceID == B.syncSeq);
+        B.syncPending = false;
+
+#ifdef FLEXPTP_PORTS
+        if (!inTime || (nsI(&pRawMsg->ts) - B.syncRxNs >= (int64_t)ptp_gptp_log_to_us(B.syncLog) * 1000)) {
+            return;
+        }
+#else
+        inTime = inTime && ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog));
+#endif
+        if (inTime) {
             B.syncTmr = 0;
         }
         B.syncPending = false;
