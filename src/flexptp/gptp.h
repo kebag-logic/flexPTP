@@ -215,12 +215,52 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
 void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader);
 
 /**
- * Whether we are the grandmaster: the port is a master with no better master
- * information.
+ * Whether we are the grandmaster: the port is a master, and a bridge has no
+ * better master information on another port.
  *
  * @return true if we are
  */
 bool ptp_gptp_bmca_is_gm(void);
+
+#ifdef FLEXPTP_PORTS
+// ---- gptp_bridge.c: a time-aware bridge (IEEE 802.1AS-2020), FLEXPTP_PORTS ports on one clock ----
+
+/**
+ * The path trace of the grandmaster followed, without us.
+ *
+ * @param pN where to store its number of entries
+ * @return the clockIdentities in wire order
+ */
+const uint64_t *ptp_gptp_bridge_path(uint16_t *pN);
+
+/**
+ * The port in the slave role.
+ *
+ * @return its index, -1 if there is none
+ */
+int ptp_gptp_bridge_slave_port(void);
+
+/**
+ * Relay a Sync of the grandmaster to the master ports, at its receipt.
+ *
+ * @param pRawMsg the Sync, received on the current port
+ * @param pHeader its header
+ */
+void ptp_gptp_bridge_sync(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader);
+
+/**
+ * Send the Follow_Ups of the Syncs relayed, with the link delay and the residence time added.
+ *
+ * @param pRawMsg the Follow_Up, received on the current port
+ * @param pHeader its header
+ */
+void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader);
+
+/**
+ * The clock was stepped: give up the exchanges and the rate measurements that span the step, on every port.
+ */
+void ptp_gptp_bridge_clock_stepped(void);
+#endif
 
 // ---- gptp_signaling.c: message interval requests ----
 

@@ -22,8 +22,11 @@
 
 #include <string.h>
 
+#include <flexptp_options.h>
+
 #include "event.h"
 #include "format_utils.h"
+#include "master.h"
 #include "minmax.h"
 #include "msg_utils.h"
 #include "ptp_core.h"
@@ -171,6 +174,146 @@ static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
 
 // ---- role selection ----
 
+#ifdef FLEXPTP_PORTS
+
+static int8_t sSlavePort = -1; ///< the port in the slave role, -1: none
+static int8_t sClockPort = -1; ///< the port that steered the clock last
+
+int ptp_gptp_bridge_slave_port(void) {
+    return sSlavePort;
+}
+
+const uint64_t *ptp_gptp_bridge_path(uint16_t *pN) {
+    if (sSlavePort < 0) {
+        *pN = 0;
+        return NULL;
+    }
+
+    const PtpGptpBmcaState *b = &gPtpPorts[sSlavePort].gptp.bmca;
+    *pN = b->pathTraceN;
+
+    return b->pathTrace;
+}
+
+static bool port_usable(void) {
+    return S.gptp.linkUp && S.gptp.pdelay.asCapable;
+}
+
+/**
+ * The current port takes over the clock: it continues at the tuning it has, with a fresh servo.
+ */
+static void take_clock(void) {
+    if (sClockPort == gPtpPort) {
+        return;
+    }
+
+    if (sClockPort >= 0) {
+        S.hwclock = gPtpPorts[sClockPort].hwclock;
+    }
+    sClockPort = (int8_t)gPtpPort;
+
+    S.slave.prevSyncMa = zeroTs;
+    S.slave.prevSyncSl = zeroTs;
+    S.slave.fastCompState = PTP_FC_IDLE;
+    S.slave.messaging.m2sState = SIdle;
+    PTP_SERVO_RESET();
+}
+
+/**
+ * One grandmaster for the bridge, then a role for every port (IEEE 802.1AS-2020 10.3.5, 10.3.13.1).
+ */
+void ptp_gptp_bmca_reselect(void) {
+    uint8_t caller = gPtpPort;
+    int8_t previous = sSlavePort;
+    uint64_t previousGm = B.gmIdentity;
+    int8_t slave = -1;
+
+    PtpGptpPriorityVector best;
+    own_vector(&best);
+    bool haveGm = gm_capable();
+
+    for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
+        if (!port_usable()) {
+            // the information received went with the link
+            B.infoValid = false;
+        }
+        if (!B.infoValid) {
+            continue;
+        }
+
+        // the gmPathPriorityVector: one step more than the Announce says
+        PtpGptpPriorityVector v = B.master;
+        v.stepsRemoved++;
+
+        if (!haveGm || (compare_vectors(&v, &best) < 0)) {
+            best = v;
+            haveGm = true;
+            slave = (int8_t)gPtpPort;
+        }
+    }
+
+    // the port that followed goes first: it knows the rate and phase of the grandmaster it leaves
+    if (previous >= 0) {
+        gPtpPort = (uint8_t)previous;
+        set_grandmaster(haveGm ? best.gmIdentity : 0, &best);
+    }
+
+    for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
+        set_grandmaster(haveGm ? best.gmIdentity : 0, &best);
+
+        if (slave >= 0) {
+            const PtpGptpBmcaState *b = &gPtpPorts[slave].gptp.bmca;
+            S.bmca.masterProps.currentUTCOffset = b->utcOffset;
+            S.bmca.masterProps.timeSource = b->timeSource;
+        }
+        if (previous >= 0) {
+            S.gptp.ownInfo = gPtpPorts[previous].gptp.ownInfo;
+        }
+    }
+
+    sSlavePort = slave;
+
+    if (slave >= 0) {
+        gPtpPort = (uint8_t)slave;
+        take_clock();
+    }
+
+    for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
+        PtpBmcaFsmState state = PTP_BMCA_MASTER;
+
+        if (!port_usable()) {
+            state = PTP_BMCA_DISABLED;
+        } else if (!haveGm) {
+            state = PTP_BMCA_LISTENING;
+        } else if (slave == (int8_t)gPtpPort) {
+            state = PTP_BMCA_SLAVE;
+        } else {
+            PtpGptpPriorityVector sent = best;
+            sent.senderIdentity = S.hwoptions.clockIdentity;
+            sent.senderPort = PTP_PORT_ID;
+
+            // another way to the same grandmaster, at least as good as through us
+            if (B.infoValid && (compare_vectors(&B.master, &sent) < 0)) {
+                state = PTP_BMCA_PASSIVE;
+            } else {
+                B.infoValid = false;
+            }
+        }
+
+        bool wasMaster = (S.bmca.state == PTP_BMCA_MASTER);
+        ptp_gptp_set_port_state(state);
+
+        // a port that stays master tells about a new grandmaster at once
+        if (wasMaster && (state == PTP_BMCA_MASTER) && (best.gmIdentity != previousGm)) {
+            ptp_master_announce_now();
+        }
+    }
+
+    gPtpPort = caller;
+}
+
+#else
+
 void ptp_gptp_bmca_reselect(void) {
     PtpBmcaFsmState current = S.bmca.state;
     PtpBmcaFsmState state;
@@ -221,8 +364,10 @@ void ptp_gptp_bmca_reselect(void) {
     ptp_gptp_set_port_state(state);
 }
 
+#endif
+
 bool ptp_gptp_bmca_is_gm(void) {
-    return S.bmca.state == PTP_BMCA_MASTER;
+    return (S.bmca.state == PTP_BMCA_MASTER) && (B.gmIdentity == S.hwoptions.clockIdentity);
 }
 
 // ---- timing ----
@@ -250,7 +395,8 @@ void ptp_gptp_bmca_tick(void) {
         return;
     }
 
-    if ((state != PTP_BMCA_SLAVE) || !B.infoValid) {
+    // a passive port keeps the information of its master too, but takes no Syncs
+    if (((state != PTP_BMCA_SLAVE) && (state != PTP_BMCA_PASSIVE)) || !B.infoValid) {
         return;
     }
 
@@ -261,7 +407,7 @@ void ptp_gptp_bmca_tick(void) {
     uint32_t syncLimit = PTP_GPTP_SYNC_RECEIPT_TIMEOUT * ptp_gptp_log_to_ticks(B.masterLogSync);
 
     bool announceLost = B.announceTmr > announceLimit;
-    bool syncLost = B.syncTmr > syncLimit;
+    bool syncLost = (state == PTP_BMCA_SLAVE) && (B.syncTmr > syncLimit);
 
     if (!announceLost && !syncLost) {
         return;
@@ -430,6 +576,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.infoValid = true;
     B.utcOffset = ann.currentUTCOffset;
     B.timeSource = ann.timeSource;
+    B.flags = pHeader->flags;
     B.pathTraceN = pathN;
     memcpy(B.pathTrace, path, pathN * sizeof(uint64_t));
     B.pathTlv = (tlv != NULL);
@@ -473,6 +620,10 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
             B.masterLogSync = pHeader->logMessagePeriod;
             ptp_gptp_rsync_update();
         }
+
+#ifdef FLEXPTP_PORTS
+        ptp_gptp_bridge_sync(pRawMsg, pHeader);
+#endif
     } else {
         if (B.syncPending && (pHeader->sequenceID == B.syncSeq) &&
             ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog))) {
@@ -504,6 +655,11 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         }
 
         B.syncRx++;
+
+#ifdef FLEXPTP_PORTS
+        // before the servo, which may step the clock the residence time is measured on
+        ptp_gptp_bridge_follow_up(pRawMsg, pHeader);
+#endif
     }
 
     ptp_slave_process_message(pRawMsg, pHeader);

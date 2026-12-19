@@ -609,6 +609,7 @@ typedef struct {
     PtpGptpPriorityVector master;  ///< the best master information received
     uint16_t utcOffset;            ///< its currentUtcOffset
     uint8_t timeSource;            ///< its timeSource
+    PtpFlags flags;                ///< its flags: leap seconds, UTC offset valid, timescale, traceability
     uint16_t pathTraceN;           ///< entries in pathTrace
     uint64_t pathTrace[PTP_GPTP_PATH_TRACE_MAX]; ///< its path trace (wire order)
     bool pathTlv;                  ///< its last Announce carried a path trace TLV

@@ -79,7 +79,7 @@ bool nonZeroI(const TimestampI *a) {
 static unsigned FIRST_DAY_OF_MONTH[] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365 };
 
 void tsPrint(char * str, const TimestampI * ts) {
-	unsigned fouryear, year, month, day, hour, minute, sec, rem;
+	unsigned fouryear, year, month = 1, day, hour, minute, sec, rem;
 
 	fouryear = ts->sec / T_SEC_PER_FOURYEAR; // determine elapsed four year blocks from 1970 (YYLY)
 	rem = ts->sec - fouryear * T_SEC_PER_FOURYEAR; // compute remaining seconds

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config FLEXPTP
+	bool "flexPTP, as an IEEE 802.1AS time-aware bridge"
+	help
+	  The protocol core only: the application supplies the thread, the
+	  clock and the frames (see zephyr/flexptp_options.h).
+
+config FLEXPTP_PORTS
+	int "Bridge ports"
+	depends on FLEXPTP
+	range 1 8
+	default 4
+	help
+	  All ports share one clock.

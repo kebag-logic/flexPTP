@@ -9,7 +9,6 @@
 #include <flexptp_options.h>
 
 ///\cond 0
-extern PtpCoreState gPtpCoreState;
 #define S (gPtpCoreState)
 ///\endcond
 

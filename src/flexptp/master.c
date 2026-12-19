@@ -39,8 +39,6 @@ static RawPtpMessage followUp;
 static const PtpProfileTlvElement *tlvChain;
 static uint32_t announceBaseSize; ///< Announce with the profile's static TLVs, before the path trace
 
-#define PATH_TRACE_TLV_LEN (4 + 8) ///< a path trace TLV holding our clockIdentity alone
-
 /**
  * minorVersionPTP of the messages we send: the 802.1AS setting (gptp_settings.h), 0 otherwise.
  */
@@ -114,24 +112,57 @@ static void ptp_init_follow_up_message() {
     followUp.size = PTP_PCKT_SIZE_FOLLOW_UP + tlvSize;
 }
 
+#ifdef FLEXPTP_PORTS
+/**
+ * What the grandmaster says about its time goes on as it came (IEEE 802.1AS-2020 10.6.2.2.8).
+ */
+static void relay_time_flags(const PtpFlags *pGm) {
+    announceHeader.flags.PTP_LI_61 = pGm->PTP_LI_61;
+    announceHeader.flags.PTP_LI_59 = pGm->PTP_LI_59;
+    announceHeader.flags.PTP_UTC_REASONABLE = pGm->PTP_UTC_REASONABLE;
+    announceHeader.flags.PTP_TIMESCALE = pGm->PTP_TIMESCALE;
+    announceHeader.flags.TIME_TRACEABLE = pGm->TIME_TRACEABLE;
+    announceHeader.flags.FREQUENCY_TRACEABLE = pGm->FREQUENCY_TRACEABLE;
+}
+#endif
+
 static void ptp_send_announce_message() {
     // set sequence ID
     announceHeader.sequenceID = S.master.messaging.announceSequenceID++;
     announceHeader.transportSpecific = S.profile.transportSpecific;
+    announceHeader.sourcePortID = PTP_PORT_ID;
+    announceHeader.logMessagePeriod = S.gptp.enabled ? S.gptp.logAnnounce : S.profile.logAnnouncePeriod;
 
-    // 802.1AS: a path trace TLV of the grandmaster, us (IEEE 802.1AS-2020 10.6.3.3)
+    const PtpMasterProperties *props = &S.capabilities;
+    announceHeader.flags = (PtpFlags){.PTP_TIMESCALE = true};
+    const uint64_t *path = NULL; // the path to another grandmaster, without us
+    uint16_t pathN = 0;
+
+#ifdef FLEXPTP_PORTS
+    if (S.gptp.enabled && !ptp_gptp_bmca_is_gm()) {
+        props = &S.bmca.masterProps;
+        relay_time_flags(&gPtpPorts[ptp_gptp_bridge_slave_port()].gptp.bmca.flags);
+        path = ptp_gptp_bridge_path(&pathN);
+    }
+#endif
+
+    // 802.1AS: a path trace TLV from the grandmaster to us (IEEE 802.1AS-2020 10.6.3.3)
     announce.size = announceBaseSize;
 
-    if (S.gptp.enabled && (announce.size + PATH_TRACE_TLV_LEN <= MAX_PTP_MSG_SIZE)) {
+    uint16_t pathLen = 8 * (pathN + 1);
+    if (S.gptp.enabled && (announce.size + 4 + pathLen <= MAX_PTP_MSG_SIZE)) {
         uint8_t *tlv = announce.data + announce.size;
 
         tlv[0] = 0;
         tlv[1] = PTP_TLV_PATH_TRACE;
-        tlv[2] = 0;
-        tlv[3] = 8;
-        memcpy(tlv + 4, &S.hwoptions.clockIdentity, 8);
+        tlv[2] = (uint8_t)(pathLen >> 8);
+        tlv[3] = (uint8_t)pathLen;
+        if (pathN > 0) {
+            memcpy(tlv + 4, path, 8 * pathN);
+        }
+        memcpy(tlv + 4 + 8 * pathN, &S.hwoptions.clockIdentity, 8);
 
-        announce.size += PATH_TRACE_TLV_LEN;
+        announce.size += 4 + pathLen;
     }
 
     announceHeader.messageLength = announce.size;
@@ -139,7 +170,7 @@ static void ptp_send_announce_message() {
     // fill-in fields
     ptp_construct_binary_header(announce.data, &announceHeader);           // insert header
     ptp_write_binary_timestamps(announce.data, &zeroTs, 1);                // insert an empty timestamp
-    ptp_construct_binary_announce_message(announce.data, &S.capabilities); // insert Announce body
+    ptp_construct_binary_announce_message(announce.data, props);           // insert Announce body
 
     // setup packet
     announce.tag = RPMT_RANDOM;
@@ -198,6 +229,8 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
 static void ptp_send_sync_message() {
     // set sequence ID
     syncHeader.sequenceID = S.master.messaging.syncSequenceID++;
+    syncHeader.sourcePortID = PTP_PORT_ID;
+    syncHeader.logMessagePeriod = S.gptp.enabled ? S.gptp.logSync : S.profile.logSyncPeriod;
 
     // fill-in fields
     ptp_construct_binary_header(sync_.data, &syncHeader); // insert header
@@ -456,9 +489,6 @@ void ptp_master_update_intervals() {
         // 802.1AS: the current intervals, which message interval requests move
         S.master.syncTickPeriod = ptp_gptp_log_to_ticks(S.gptp.logSync);
         S.master.announceTickPeriod = ptp_gptp_log_to_ticks(S.gptp.logAnnounce);
-
-        syncHeader.logMessagePeriod = S.gptp.logSync;
-        announceHeader.logMessagePeriod = S.gptp.logAnnounce;
         return;
     }
 
@@ -518,9 +548,10 @@ void ptp_master_tick() {
     bool announceEn;
 
     if (S.gptp.enabled) {
-        // 802.1AS: only while asCapable, and unless a message interval request stopped them
+        // 802.1AS: only while asCapable, and unless a message interval request stopped them; a bridge relays another
+        // grandmaster's Syncs as they come (gptp_bridge.c)
         infoEn = S.gptp.pdelay.asCapable;
-        syncEn = infoEn && !S.gptp.syncStopped;
+        syncEn = infoEn && !S.gptp.syncStopped && ptp_gptp_bmca_is_gm();
         announceEn = infoEn && !S.gptp.announceStopped;
     } else {
         infoEn = (dm == PTP_DM_E2E) || ((dm == PTP_DM_P2P) && ((S.master.p2pSlave.state == PTP_P2PSS_ESTABLISHED) || (!(S.profile.flags & PTP_PF_ISSUE_SYNC_FOR_COMPLIANT_SLAVE_ONLY_IN_P2P))));

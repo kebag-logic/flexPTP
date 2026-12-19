@@ -35,7 +35,12 @@
 
 ///\cond 0
 // global state
+#ifdef FLEXPTP_PORTS
+PtpCoreState gPtpPorts[FLEXPTP_PORTS];
+uint8_t gPtpPort;
+#else
 PtpCoreState gPtpCoreState;
+#endif
 #define S (gPtpCoreState)
 
 const TimestampI zeroTs = {0, 0}; // a zero timestamp

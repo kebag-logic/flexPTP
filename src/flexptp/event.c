@@ -1,5 +1,7 @@
 #include "event.h"
 
+#include <stddef.h>
+
 #include "ptp_core.h"
 
 ///\cond 0

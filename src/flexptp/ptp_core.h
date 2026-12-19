@@ -74,7 +74,13 @@ void ptp_set_sync_callback(PtpSyncCallback syncCb);
 void ptp_set_user_event_callback(PtpUserEventCallback userEventCb);
 
 ///\cond 0
+#ifdef FLEXPTP_PORTS
+extern PtpCoreState gPtpPorts[FLEXPTP_PORTS]; // a bridge: one state per port
+extern uint8_t gPtpPort;                      // the port the core works on
+#define gPtpCoreState (gPtpPorts[gPtpPort])
+#else
 extern PtpCoreState gPtpCoreState;
+#endif
 extern const TimestampI zeroTs; // a zero timestamp
 ///\endcond
 

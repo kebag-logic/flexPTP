@@ -22,7 +22,10 @@ extern "C" {
 #define PTP_IGMP_DEFAULT_STR ("224.0.1.129")    ///< PTP default IGMP group
 #define PTP_IGMP_PEER_DELAY_STR ("224.0.0.107") ///< PTP Peer-Delay IGMP group
 
-#if defined(__linux__)
+#if defined(FLEXPTP_CUSTOM_PORT)
+typedef uint32_t ip_addr_t;
+typedef uint32_t ip4_addr_t;
+#elif defined(__linux__)
 #include <netinet/in.h>
 typedef in_addr_t ip_addr_t;
 typedef in_addr_t ip4_addr_t;
@@ -82,7 +85,7 @@ extern const uint8_t PTP_ETHERNET_PEER_DELAY[6]; ///< PTP's L2 Peer_Delay Ethern
 
 // ---- AUTODEFINES ----------
 
-#if !defined(FLEXPTP_FREERTOS) && !defined(FLEXPTP_CMSIS_OS2) && !defined(FLEXPTP_LINUX) && !defined(FLEXPTP_OSLESS)
+#if !defined(FLEXPTP_FREERTOS) && !defined(FLEXPTP_CMSIS_OS2) && !defined(FLEXPTP_LINUX) && !defined(FLEXPTP_OSLESS) && !defined(FLEXPTP_CUSTOM_PORT)
 #define FLEXPTP_FREERTOS (1)
 #endif
 

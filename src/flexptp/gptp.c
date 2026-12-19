@@ -251,11 +251,11 @@ void ptp_gptp_new_time_base(void) {
 
         // lastGmPhaseChange, ScaledNs (96 bits, ns x 2^16, two's complement), big-endian: our time minus the
         // grandmaster's at its last Sync
-        __int128 ps = (__int128)phaseNs * 65536;
-        for (int i = 11; i >= 0; i--) {
-            own->lastGmPhaseChange[i] = (uint8_t)(ps & 0xFF);
-            ps >>= 8;
+        memset(own->lastGmPhaseChange, (phaseNs < 0) ? 0xFF : 0, 2);
+        for (int i = 0; i < 8; i++) {
+            own->lastGmPhaseChange[2 + i] = (uint8_t)((uint64_t)phaseNs >> (56 - 8 * i));
         }
+        memset(own->lastGmPhaseChange + 10, 0, 2);
     }
 #endif
 
