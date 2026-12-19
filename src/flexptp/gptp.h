@@ -257,8 +257,8 @@ void ptp_gptp_bridge_sync(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader
 void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader);
 
 /**
- * Send the last Sync information again on the current port, a master port whose Sync interval has passed without a
- * Sync from the grandmaster (IEEE 802.1AS-2011 10.2.11 Figure 10-8).
+ * Send the last Sync information again on the current port, a master port whose Sync interval has passed, if the
+ * grandmaster's next Sync is late (IEEE 802.1AS-2011 10.2.11 Figure 10-8).
  */
 void ptp_gptp_bridge_repeat(void);
 

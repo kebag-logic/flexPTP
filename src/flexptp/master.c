@@ -571,8 +571,7 @@ void ptp_master_tick() {
             PTP_IUEV(PTP_UEV_SYNC_SENT);
         }
 #ifdef FLEXPTP_PORTS
-        // one tick more than the interval: the grandmaster's next Sync is not late before that
-        else if (infoEn && !S.gptp.syncStopped && (S.master.syncTmr > S.master.syncTickPeriod)) {
+        else if (infoEn && !S.gptp.syncStopped) {
             ptp_gptp_bridge_repeat();
         }
 #else

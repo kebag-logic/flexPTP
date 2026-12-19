@@ -7,8 +7,8 @@
 // grandmaster's preciseOriginTimestamp unchanged; its correctionField
 // grows by the delay of the link the Sync came over and the time from its
 // receipt to its departure, both in the grandmaster's time. When the next
-// Sync does not come, a master port sends the last information again every
-// Sync interval until the slave port gives its grandmaster up (IEEE
+// Sync does not come, a master port sends the last information again about
+// every Sync interval until the slave port gives its grandmaster up (IEEE
 // 802.1AS-2011 10.2.11 Figure 10-8).
 //
 // The roles of the ports are selected in gptp_bmca.c.
@@ -185,7 +185,12 @@ void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pH
 }
 
 void ptp_gptp_bridge_repeat(void) {
-    if (sLast.valid) {
+    // The first tick may come right after the last Sync, so one tick more than the interval is no margin for a next
+    // Sync with jitter: a repeat just before it would keep it back. Between repeats one tick more is right: the
+    // grandmaster's Syncs, when they come again, then meet a port that is ready for one.
+    uint32_t wait = S.master.syncTickPeriod + (sRelay.port[gPtpPort].repeat ? 1 : 2);
+
+    if (sLast.valid && (S.master.syncTmr >= wait)) {
         relay_send_sync(true);
     }
 }
