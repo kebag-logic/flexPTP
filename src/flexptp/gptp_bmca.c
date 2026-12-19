@@ -583,6 +583,7 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;
+    B.pathFull = (pHeader->messageLength + 8u > 1500u);
     B.announceRxNs = rxNs;
 
     if (!fromMaster) {

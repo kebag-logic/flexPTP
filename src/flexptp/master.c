@@ -137,12 +137,16 @@ static void ptp_send_announce_message() {
     announceHeader.flags = (PtpFlags){.PTP_TIMESCALE = true};
     const uint64_t *path = NULL; // the path to another grandmaster, without us
     uint16_t pathN = 0;
+    bool pathFits = true;
 
 #ifdef FLEXPTP_PORTS
     if (S.gptp.enabled && !ptp_gptp_bmca_is_gm()) {
         props = &S.bmca.masterProps;
-        relay_time_flags(&gPtpPorts[ptp_gptp_bridge_slave_port()].gptp.bmca.flags);
+        const PtpGptpBmcaState *from = &gPtpPorts[ptp_gptp_bridge_slave_port()].gptp.bmca;
+        relay_time_flags(&from->flags);
         path = ptp_gptp_bridge_path(&pathN);
+        // no TLV where our clockIdentity would not fit (IEEE 802.1AS-2011 10.3.10.2.1 d))
+        pathFits = !from->pathFull;
     }
 #endif
 
@@ -150,7 +154,7 @@ static void ptp_send_announce_message() {
     announce.size = announceBaseSize;
 
     uint16_t pathLen = 8 * (pathN + 1);
-    if (S.gptp.enabled && (announce.size + 4 + pathLen <= MAX_PTP_MSG_SIZE)) {
+    if (S.gptp.enabled && pathFits && (announce.size + 4 + pathLen <= MAX_PTP_MSG_SIZE)) {
         uint8_t *tlv = announce.data + announce.size;
 
         tlv[0] = 0;

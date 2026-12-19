@@ -613,6 +613,7 @@ typedef struct {
     uint16_t pathTraceN;           ///< entries in pathTrace
     uint64_t pathTrace[PTP_GPTP_PATH_TRACE_MAX]; ///< its path trace (wire order)
     bool pathTlv;                  ///< its last Announce carried a path trace TLV
+    bool pathFull;                 ///< its Announce has no room for one more clock in a frame
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce
