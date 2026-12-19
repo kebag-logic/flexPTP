@@ -6,7 +6,10 @@
 // Follow_Up after the grandmaster's. The Follow_Up carries the
 // grandmaster's preciseOriginTimestamp unchanged; its correctionField
 // grows by the delay of the link the Sync came over and the time from its
-// receipt to its departure, both in the grandmaster's time.
+// receipt to its departure, both in the grandmaster's time. When the next
+// Sync does not come, a master port sends the last information again every
+// Sync interval until the slave port gives its grandmaster up (IEEE
+// 802.1AS-2011 10.2.11 Figure 10-8).
 //
 // The roles of the ports are selected in gptp_bmca.c.
 
@@ -30,36 +33,83 @@
 #define TWO_POW_41 (2199023255552.0) ///< scale of cumulativeScaledRateOffset
 
 typedef struct {
-    bool sent;     ///< the Sync has gone out, its Follow_Up has not
-    uint16_t seq;  ///< its sequenceId on this port
-    TimestampI tx; ///< its departure
-    uint32_t tick; ///< the tick it went out at
+    bool sent;    ///< the Sync has gone out, its Follow_Up has not
+    bool repeat;  ///< the Sync repeats the last information: its Follow_Up goes at once
+    uint16_t seq; ///< its sequenceId on this port
+    int64_t tx;   ///< its departure [ns]
 } RelayPort;
 
 static struct {
-    bool pending;  ///< a Sync awaits its Follow_Up
-    uint16_t seq;  ///< its sequenceId, the grandmaster side's
-    TimestampI rx; ///< its receipt
-    int64_t cf;    ///< its correctionField, scaled ns
+    bool pending; ///< a Sync awaits its Follow_Up
+    uint16_t seq; ///< its sequenceId, the grandmaster side's
+    int64_t rx;   ///< its receipt [ns]
+    int64_t cf;   ///< its correctionField, scaled ns
     RelayPort port[FLEXPTP_PORTS];
 } sRelay;
+
+/** The last Sync and Follow_Up of the grandmaster. */
+static struct {
+    bool valid;
+    uint8_t origin[PTP_TIMESTAMP_LENGTH]; ///< the preciseOriginTimestamp, as it came
+    int64_t rx;                           ///< the receipt of the Sync [ns]
+    int64_t cf;                           ///< both correctionFields, scaled ns
+    double linkDelay;                     ///< of the link it came over, in our time [ns]
+    double rateRatio;                     ///< the grandmaster's clock over ours
+    PtpGptpFollowUpInfo info;
+} sLast;
 
 static int64_t scaled_correction(const PtpHeader *pHeader) {
     return (int64_t)((pHeader->correction_ns << 16) | (pHeader->correction_subns & 0xFFFF));
 }
 
+static void relay_send_follow_up(void) {
+    const RelayPort *p = &sRelay.port[gPtpPort];
+    int64_t correction = sLast.cf + (int64_t)llround(sLast.rateRatio * ((double)(p->tx - sLast.rx) + sLast.linkDelay) * 65536.0);
+
+    PtpHeader h;
+    ptp_gptp_fill_header(&h,
+                         PTP_MT_Follow_Up,
+                         PTP_PCKT_SIZE_FOLLOW_UP + PTP_GPTP_FOLLOW_UP_INFO_TLV_LEN,
+                         S.profile.domainNumber,
+                         p->seq,
+                         S.gptp.logSync);
+    h.correction_ns = (uint64_t)(correction >> 16);
+    h.correction_subns = (uint32_t)(correction & 0xFFFF);
+
+    RawPtpMessage msg;
+    memset(&msg, 0, sizeof(msg));
+    ptp_construct_binary_header(msg.data, &h);
+    memcpy(msg.data + PTP_HEADER_LENGTH, sLast.origin, PTP_TIMESTAMP_LENGTH);
+    ptp_gptp_write_follow_up_info(msg.data + PTP_PCKT_SIZE_FOLLOW_UP, &sLast.info);
+
+    msg.size = h.messageLength;
+    msg.tag = RPMT_RANDOM;
+    msg.tx_dm = PTP_DM_P2P;
+    msg.tx_mc = PTP_MC_GENERAL;
+    msg.tx_mt = PTP_MT_Follow_Up;
+    msg.ttl = FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS;
+
+    ptp_transmit_enqueue(&msg);
+}
+
 static void relay_sent(const RawPtpMessage *pMsg) {
     RelayPort *p = &sRelay.port[gPtpPort];
 
-    p->tx = pMsg->ts;
-    p->sent = true;
+    p->tx = nsI(&pMsg->ts);
+    if (p->repeat) {
+        relay_send_follow_up();
+    } else {
+        p->sent = true;
+    }
 }
 
-static void relay_send_sync(void) {
+static void relay_send_sync(bool repeat) {
     RelayPort *p = &sRelay.port[gPtpPort];
 
+    p->sent = false;
+    p->repeat = repeat;
     p->seq = S.master.messaging.syncSequenceID++;
-    p->tick = S.ticks;
+    S.master.syncTmr = 0;
 
     PtpHeader h;
     ptp_gptp_fill_header(&h, PTP_MT_Sync, PTP_PCKT_SIZE_SYNC, S.profile.domainNumber, p->seq, S.gptp.logSync);
@@ -85,56 +135,25 @@ void ptp_gptp_bridge_sync(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader
 
     sRelay.pending = pHeader->flags.PTP_TWO_STEP;
     sRelay.seq = pHeader->sequenceID;
-    sRelay.rx = pRawMsg->ts;
+    sRelay.rx = nsI(&pRawMsg->ts);
     sRelay.cf = scaled_correction(pHeader);
 
     for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
-        RelayPort *p = &sRelay.port[gPtpPort];
-
-        p->sent = false;
+        sRelay.port[gPtpPort].sent = false;
 
         if (!sRelay.pending || (gPtpPort == slave) || !S.master.enabled || S.gptp.syncStopped) {
             continue;
         }
 
         // not faster than this port's Sync interval
-        if ((S.ticks - p->tick) < (S.master.syncTickPeriod + 1) / 2) {
+        if (S.master.syncTmr < (S.master.syncTickPeriod + 1) / 2) {
             continue;
         }
 
-        relay_send_sync();
+        relay_send_sync(false);
     }
 
     gPtpPort = slave;
-}
-
-static void relay_send_follow_up(const RawPtpMessage *pRawMsg, int64_t correction, const PtpGptpFollowUpInfo *pInfo) {
-    PtpHeader h;
-    ptp_gptp_fill_header(&h,
-                         PTP_MT_Follow_Up,
-                         PTP_PCKT_SIZE_FOLLOW_UP + PTP_GPTP_FOLLOW_UP_INFO_TLV_LEN,
-                         S.profile.domainNumber,
-                         sRelay.port[gPtpPort].seq,
-                         S.gptp.logSync);
-    h.correction_ns = (uint64_t)(correction >> 16);
-    h.correction_subns = (uint32_t)(correction & 0xFFFF);
-
-    RawPtpMessage msg;
-    memset(&msg, 0, sizeof(msg));
-    ptp_construct_binary_header(msg.data, &h);
-
-    // the preciseOriginTimestamp, as it came
-    memcpy(msg.data + PTP_HEADER_LENGTH, pRawMsg->data + PTP_HEADER_LENGTH, PTP_TIMESTAMP_LENGTH);
-    ptp_gptp_write_follow_up_info(msg.data + PTP_PCKT_SIZE_FOLLOW_UP, pInfo);
-
-    msg.size = h.messageLength;
-    msg.tag = RPMT_RANDOM;
-    msg.tx_dm = PTP_DM_P2P;
-    msg.tx_mc = PTP_MC_GENERAL;
-    msg.tx_mt = PTP_MT_Follow_Up;
-    msg.ttl = FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS;
-
-    ptp_transmit_enqueue(&msg);
 }
 
 void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) {
@@ -144,37 +163,42 @@ void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     sRelay.pending = false;
 
     uint8_t slave = gPtpPort;
-    double rateRatio = S.gptp.rateRatio; // the grandmaster's clock over ours
     double nrr = S.gptp.pdelay.nrrValid ? S.gptp.pdelay.nrr : 1.0;
-    double linkDelay = (double)S.gptp.pdelay.meanLinkDelay / nrr; // in our time
 
-    PtpGptpFollowUpInfo info = S.gptp.fuInfo;
-    info.cumulativeScaledRateOffset = (int32_t)floor((rateRatio - 1.0) * TWO_POW_41);
-
-    int64_t received = sRelay.cf + scaled_correction(pHeader);
+    memcpy(sLast.origin, pRawMsg->data + PTP_HEADER_LENGTH, PTP_TIMESTAMP_LENGTH);
+    sLast.rx = sRelay.rx;
+    sLast.cf = sRelay.cf + scaled_correction(pHeader);
+    sLast.linkDelay = (double)S.gptp.pdelay.meanLinkDelay / nrr;
+    sLast.rateRatio = S.gptp.rateRatio;
+    sLast.info = S.gptp.fuInfo;
+    sLast.info.cumulativeScaledRateOffset = (int32_t)floor((sLast.rateRatio - 1.0) * TWO_POW_41);
+    sLast.valid = true;
 
     for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
-        RelayPort *p = &sRelay.port[gPtpPort];
-
-        if (!p->sent) {
-            continue;
+        if (sRelay.port[gPtpPort].sent) {
+            sRelay.port[gPtpPort].sent = false;
+            relay_send_follow_up();
         }
-        p->sent = false;
-
-        TimestampI residence;
-        subTime(&residence, &p->tx, &sRelay.rx);
-
-        double added = rateRatio * ((double)nsI(&residence) + linkDelay);
-        relay_send_follow_up(pRawMsg, received + (int64_t)llround(added * 65536.0), &info);
     }
 
     gPtpPort = slave;
+}
+
+void ptp_gptp_bridge_repeat(void) {
+    if (sLast.valid) {
+        relay_send_sync(true);
+    }
+}
+
+void ptp_gptp_bridge_forget(void) {
+    sLast.valid = false;
 }
 
 void ptp_gptp_bridge_clock_stepped(void) {
     uint8_t caller = gPtpPort;
 
     sRelay.pending = false;
+    sLast.valid = false;
 
     for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
         PtpGptpPdelayState *pd = &S.gptp.pdelay;

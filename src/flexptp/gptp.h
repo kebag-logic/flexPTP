@@ -257,6 +257,17 @@ void ptp_gptp_bridge_sync(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader
 void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader);
 
 /**
+ * Send the last Sync information again on the current port, a master port whose Sync interval has passed without a
+ * Sync from the grandmaster (IEEE 802.1AS-2011 10.2.11 Figure 10-8).
+ */
+void ptp_gptp_bridge_repeat(void);
+
+/**
+ * The slave port changed: what its grandmaster sent is not repeated any more.
+ */
+void ptp_gptp_bridge_forget(void);
+
+/**
  * The clock was stepped: give up the exchanges and the rate measurements that span the step, on every port.
  */
 void ptp_gptp_bridge_clock_stepped(void);

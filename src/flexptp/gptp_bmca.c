@@ -271,6 +271,9 @@ void ptp_gptp_bmca_reselect(void) {
         }
     }
 
+    if (slave != previous) {
+        ptp_gptp_bridge_forget();
+    }
     sSlavePort = slave;
 
     if (slave >= 0) {
@@ -580,10 +583,10 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.pathTraceN = pathN;
     memcpy(B.pathTrace, path, pathN * sizeof(uint64_t));
     B.pathTlv = (tlv != NULL);
+    B.pathFull = (pHeader->messageLength + 8u > 1500u);
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;
-    B.pathFull = (pHeader->messageLength + 8u > 1500u);
     B.announceRxNs = rxNs;
 
     if (!fromMaster) {
@@ -615,10 +618,10 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         B.syncSeq = pHeader->sequenceID;
         B.syncLog = pHeader->logMessagePeriod;
         B.syncTick = S.ticks;
+        B.syncRxNs = nsI(&pRawMsg->ts);
         B.syncPending = true;
 
         // the master's Sync interval paces the reverse sync
-        B.syncRxNs = nsI(&pRawMsg->ts);
         if (B.masterLogSync != pHeader->logMessagePeriod) {
             B.masterLogSync = pHeader->logMessagePeriod;
             ptp_gptp_rsync_update();
@@ -641,7 +644,6 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         if (inTime) {
             B.syncTmr = 0;
         }
-        B.syncPending = false;
 
         // the Follow_Up information TLV: the grandmaster's rate and time base
         uint32_t size = MIN(pHeader->messageLength, pRawMsg->size);

@@ -565,12 +565,21 @@ void ptp_master_tick() {
 
     // Sync transmission
     if (++S.master.syncTmr >= S.master.syncTickPeriod) {
-        S.master.syncTmr = 0;
-
         if (syncEn) {
+            S.master.syncTmr = 0;
             ptp_send_sync_message();
             PTP_IUEV(PTP_UEV_SYNC_SENT);
         }
+#ifdef FLEXPTP_PORTS
+        // one tick more than the interval: the grandmaster's next Sync is not late before that
+        else if (infoEn && !S.gptp.syncStopped && (S.master.syncTmr > S.master.syncTickPeriod)) {
+            ptp_gptp_bridge_repeat();
+        }
+#else
+        else {
+            S.master.syncTmr = 0;
+        }
+#endif
     }
 
     // Announce transmission
