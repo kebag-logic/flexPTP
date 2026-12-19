@@ -628,17 +628,24 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         }
 
 #ifdef FLEXPTP_PORTS
+        // the servo takes every Sync taken here, also after a Follow_Up that was lost or discarded
+        S.slave.messaging.m2sState = SIdle;
         ptp_gptp_bridge_sync(pRawMsg, pHeader);
 #endif
     } else {
         bool inTime = B.syncPending && (pHeader->sequenceID == B.syncSeq);
-        B.syncPending = false;
 
 #ifdef FLEXPTP_PORTS
-        if (!inTime || (nsI(&pRawMsg->ts) - B.syncRxNs >= (int64_t)ptp_gptp_log_to_us(B.syncLog) * 1000)) {
+        // another Sync's Follow_Up leaves this Sync waiting for its own
+        if (!inTime) {
+            return;
+        }
+        B.syncPending = false;
+        if (nsI(&pRawMsg->ts) - B.syncRxNs >= (int64_t)ptp_gptp_log_to_us(B.syncLog) * 1000) {
             return;
         }
 #else
+        B.syncPending = false;
         inTime = inTime && ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog));
 #endif
         if (inTime) {
