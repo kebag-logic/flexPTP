@@ -194,8 +194,21 @@ static void pdelay_try_complete(void) {
     PD.selfResponder = false;
 
     // a one-step responder gives no t3 in its own clock: no rate from it
-    if (S.gptp.computeNrr && !PD.oneStep) {
+    bool rate = S.gptp.computeNrr && !PD.oneStep;
+
+    // a switch to or from exchanges without a rate: the history kept for the rate reported on taking over does not
+    // run on across it, as the link delay the Syncs are corrected by changes its source too (the Syncs stay for
+    // lastGmPhaseChange)
+    if (PD.completed && (rate != PD.lastGaveRate)) {
+        ptp_gptp_rate_history_cut();
+    }
+
+    PD.completed = true;
+    PD.lastGaveRate = rate;
+
+    if (rate) {
         pdelay_update_nrr();
+        ptp_gptp_takeover_rate_point(&PD.t3, PD.cf3Ns, &PD.t4);
     }
 
     if (S.gptp.computeDelay) {
@@ -317,6 +330,7 @@ static bool pdelay_cease_close(void) {
     PD.nrrValid = false;
     PD.ratePtsN = 0;
     PD.ratePtsHead = 0;
+    ptp_gptp_rate_history_cut();
     ptp_gptp_pdelay_judge();
 
     CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
@@ -385,6 +399,7 @@ void ptp_gptp_pdelay_tick(void) {
             PD.ratePtsHead = 0;
             PD.nrrValid = false;
             PD.nrr = 1.0;
+            ptp_gptp_rate_history_cut();
 
             PD.delayN = 0;
             PD.delayHead = 0;
@@ -460,6 +475,7 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
         PD.cf2 = (int64_t)pHeader->correction_ns;
         PD.haveResp = true;
         PD.oneStep = !pHeader->flags.PTP_TWO_STEP;
+        ptp_gptp_takeover_response_ingress(&PD.t4);
 
         // a one-step responder: the turnaround is in the correctionField, no Follow_Up comes
         if (PD.oneStep) {
@@ -467,6 +483,7 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
             nsToTsI(&PD.t3, PD.cf2);
             PD.cf2 = 0;
             PD.cf3 = 0;
+            PD.cf3Ns = 0.0;
             PD.haveRespFollowUp = true;
         }
 
@@ -483,6 +500,7 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
 
         ptp_extract_timestamps(&PD.t3, (void *)pRawMsg->data, 1);
         PD.cf3 = (int64_t)pHeader->correction_ns;
+        PD.cf3Ns = (double)PD.cf3 + (double)pHeader->correction_subns / 65536.0;
         PD.haveRespFollowUp = true;
 
         PTP_IUEV(PTP_UEV_PDELAY_RESP_FOLLOW_UP_RECVED);
