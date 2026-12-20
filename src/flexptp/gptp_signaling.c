@@ -106,7 +106,14 @@ void ptp_gptp_signaling_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeade
     apply_interval(&S.gptp.logSync, &S.gptp.syncStopped, timeSyncInterval, S.profile.logSyncPeriod);
     apply_interval(&S.gptp.logAnnounce, &S.gptp.announceStopped, announceInterval, S.profile.logAnnouncePeriod);
 
-    S.gptp.computeNrr = (flags & FLAG_COMPUTE_NRR) != 0;
+    bool computeNrr = (flags & FLAG_COMPUTE_NRR) != 0;
+
+    // the neighbour's rate is computed from now on, or no longer: the history kept for the rate reported on taking
+    // over does not run on across it
+    if (computeNrr != S.gptp.computeNrr) {
+        ptp_gptp_rate_history_cut();
+    }
+    S.gptp.computeNrr = computeNrr;
     S.gptp.computeDelay = (flags & FLAG_COMPUTE_DELAY) != 0;
 
     S.gptp.signalingRx++;
