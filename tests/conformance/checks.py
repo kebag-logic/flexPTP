@@ -497,6 +497,14 @@ def _fmt_cycle(r: tuple) -> str:
     )
 
 
+# read as 0 or as INT64_MAX by a lenient parse, each would keep the veth link from asCapable
+MALFORMED_BOUNDS = [
+    "ptp gptp nbthresh bogus",
+    "ptp gptp nbthresh 12abc",
+    "ptp gptp nbfloor 99999999999999999999",
+]
+
+
 def g2_ascapable(ctx: Context) -> list:
     """G2.3 asCapable drops on each cause and comes back once it goes."""
     resp = ctx.responder()
@@ -589,6 +597,13 @@ def g2_ascapable(ctx: Context) -> list:
     signed = mld is not None and mld < -VETH_NBTHRESH_NS
     out.append(("G2.3e", None not in r and signed, "link delay below the floor: %s; meanLinkDelay %s ns once cleared" % (
         _fmt_cycle(r), mld)))
+
+    # f: a bound that is not a whole number is refused, the one set before kept (not read as 0 or clamped)
+    dut.stop()
+    dut = ctx.dut(MALFORMED_BOUNDS)
+    st = dut.wait_status(lambda st: st.asCapable, 10.0)
+    out.append(("G2.3f", st is not None, "after %s: asCapable %s" % (
+        ", ".join('"%s"' % c for c in MALFORMED_BOUNDS), st is not None)))
 
     return out
 

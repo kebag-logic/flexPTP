@@ -393,12 +393,36 @@ static int on_off(const char *s) {
     return -1;
 }
 
+/**
+ * A whole decimal integer: false for an empty string, trailing characters, or a value strtoll() saturates to
+ * (INT64_MIN, INT64_MAX: what an overflow reads as, and no bound in nanoseconds).
+ */
+static bool parse_int64(const char *s, int64_t *pValue) {
+    char *end;
+
+    long long v = strtoll(s, &end, 10);
+    if ((end == s) || (*end != '\0') || (v <= INT64_MIN) || (v >= INT64_MAX)) {
+        return false;
+    }
+
+    *pValue = v;
+    return true;
+}
+
 static CMD_FUNCTION(CB_gptp) {
     if (argc >= 2) {
+        int64_t ns;
+
         if (!strcmp(ppArgs[0], "nbthresh")) {
-            ptp_gptp_set_neighbor_prop_delay_thresh(atoll(ppArgs[1]));
+            if (!parse_int64(ppArgs[1], &ns)) {
+                return -1;
+            }
+            ptp_gptp_set_neighbor_prop_delay_thresh(ns);
         } else if (!strcmp(ppArgs[0], "nbfloor")) {
-            ptp_gptp_set_neighbor_prop_delay_floor(atoll(ppArgs[1]));
+            if (!parse_int64(ppArgs[1], &ns)) {
+                return -1;
+            }
+            ptp_gptp_set_neighbor_prop_delay_floor(ns);
         } else if (!strcmp(ppArgs[0], "lostresp")) {
             ptp_gptp_set_allowed_lost_responses(atoi(ppArgs[1]));
         } else if (!strcmp(ppArgs[0], "gmcapable")) {

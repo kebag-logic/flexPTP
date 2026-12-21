@@ -34,7 +34,8 @@ Other profiles retain upstream behavior. The 802.1AS layer requires majorSdoId 1
   - The floor, `ptp gptp nbfloor NS`, -150 ns by default. A negative link
     delay is a timestamp error, not a cable: Milan v1.2 4.2.6.2.7 asks that
     one down to -80 ns not clear asCapable, and the floor keeps that with a
-    margin. Further below, the delay is not one to synchronize by.
+    margin. Further below, the delay is not one to synchronize by. `nbfloor`
+    and `nbthresh` take a whole number of nanoseconds and refuse anything else.
 
     The floor judges the median of the last 7 exchanges, as the threshold
     does, so one exchange across a clock step does not drop the port. From a

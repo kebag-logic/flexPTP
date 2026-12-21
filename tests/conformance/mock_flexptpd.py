@@ -13,6 +13,7 @@ usage: mock_flexptpd.py -i IF [-c CONFIG] [-s] [-O NS] [-D PPB] [-P PRIO] [-m NA
 import argparse
 import fcntl
 import os
+import re
 import signal
 import socket
 import struct
@@ -65,6 +66,14 @@ UNMODELLED = {
 UNMODELLED.update({f"G3.16-{case}-{step}": _NO_DISABLED
                    for case in ("capable", "gm-off", "priority255", "slave-only")
                    for step in ("startup", "loss", "link-down", "link-return")})
+
+
+def int64_or(word: str, kept: int) -> int:
+    """A whole decimal number strictly between INT64_MIN and INT64_MAX, or the value kept: the daemon refuses
+    anything else."""
+    if re.fullmatch(r"[+-]?[0-9]+", word) and -2**63 < int(word) < 2**63 - 1:
+        return int(word)
+    return kept
 
 
 def link_running(sock: socket.socket, ifname: str) -> bool:
@@ -161,9 +170,9 @@ class Mock:
                 continue
 
             if w[1:3] == ["gptp", "nbthresh"]:
-                self.nbthresh = int(w[3])
+                self.nbthresh = int64_or(w[3], self.nbthresh)
             elif w[1:3] == ["gptp", "nbfloor"]:
-                self.nbfloor = int(w[3])
+                self.nbfloor = int64_or(w[3], self.nbfloor)
             elif w[1:3] == ["gptp", "lostresp"]:
                 self.lostresp = int(w[3])
             elif w[1:3] == ["gptp", "gmcapable"]:

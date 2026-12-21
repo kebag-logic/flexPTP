@@ -12,6 +12,7 @@
 
 #include "gptp.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <string.h>
 
@@ -93,10 +94,10 @@ static bool pdelay_below_floor(void) {
         PD.belowFloor = below;
 
         CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-        CLILOG(S.logging.info, "link delay %d ns %s the floor of %d ns\n",
-               (int32_t)PD.meanLinkDelay,
+        CLILOG(S.logging.info, "link delay %" PRId64 " ns %s the floor of %" PRId64 " ns\n",
+               PD.meanLinkDelay,
                below ? "below" : "back at or above",
-               (int32_t)S.gptp.neighborPropDelayFloor_ns);
+               S.gptp.neighborPropDelayFloor_ns);
     }
 
     return below;

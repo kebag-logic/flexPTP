@@ -42,6 +42,10 @@ int64_t ptp_gptp_get_neighbor_prop_delay_thresh(void);
  * PTP_GPTP_NEIGHBOR_PROP_DELAY_FLOOR_NS (-150 ns), keeps that tolerance with
  * a margin.
  *
+ * Each crossing of the floor is logged once, in either direction; a reset of
+ * the requester (link down, ptp reset) starts again from "not below", without
+ * a line.
+ *
  * @param ns floor in nanoseconds (signed)
  */
 void ptp_gptp_set_neighbor_prop_delay_floor(int64_t ns);
