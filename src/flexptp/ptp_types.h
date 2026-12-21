@@ -611,9 +611,9 @@ typedef struct {
     bool asCapable;          ///< 802.1AS asCapable
 
     // ---- counters ----
-    uint32_t lostTotal;     ///< requests without a complete response
-    uint32_t multipleTotal; ///< requests answered by more than one port
-    uint32_t ceaseTotal;    ///< multiple-responder ceases
+    uint32_t lostTotal;       ///< requests without a complete response
+    uint32_t multipleTotal;   ///< requests answered by more than one port
+    uint32_t ceaseTotal;      ///< multiple-responder ceases
     uint32_t belowFloorTotal; ///< exchanges completed with meanLinkDelay below neighborPropDelayFloor
 } PtpGptpPdelayState;
 

@@ -105,9 +105,10 @@ static bool pdelay_below_floor(void) {
 
 /**
  * asCapable (IEEE 802.1AS-2020 11.2.2): a measured link delay within the
- * threshold and not below the floor, the neighbour answering, one responder,
- * not ourselves, and a measured neighborRateRatio. The last one means a
- * neighbour that was lost takes two exchanges to be trusted again, not one.
+ * threshold and, this port's own addition (gptp_settings.h), not below the
+ * floor, the neighbour answering, one responder, not ourselves, and a
+ * measured neighborRateRatio. The last one means a neighbour that was lost
+ * takes two exchanges to be trusted again, not one.
  *
  * The floor judges the median of the latest exchanges, as the threshold does,
  * and nothing else: an exchange below it is still answered and measured, so
