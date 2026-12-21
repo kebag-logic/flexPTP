@@ -437,6 +437,35 @@ static void test_reset_stale_answer(void) {
 }
 
 /**
+ * The response limit is that of the interval a request was sent at: a message interval request (IEEE 802.1AS-2020
+ * 10.6.4.3) that changes the interval before the answer arrives does not move it.
+ */
+static void test_response_limit_of_the_request(void) {
+    static const struct {
+        int8_t to;
+        int64_t age;
+        bool completes;
+    } at[] = {{-3, 200000000, true}, {1, 600000000, false}};
+
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        start();
+        S.gptp.pdelay2011 = true;
+
+        TimestampI t1 = ts(1000, 0);
+        uint16_t seq = request(t1);
+        S.gptp.logPdelay = at[i].to;
+
+        RawPtpMessage resp, fu;
+        answer(&resp, &fu, seq, t1, at[i].age);
+        rx(&resp);
+        rx(&fu);
+        CHECK(PD.inFlight == !at[i].completes,
+              "limit: a request sent at logPdelay 0, then the interval set to %d: an answer after %" PRId64 " ns %s",
+              at[i].to, at[i].age, at[i].completes ? "completes" : "is left to count as lost");
+    }
+}
+
+/**
  * The exchanges kept for the rate reported on taking over: each two-step one with its Pdelay_Resp_Follow_Up's
  * correctionField, fractional ns included; and they start over on an exchange that gives no rate (neighbour rate
  * ratio not computed, a one-step responder) and when the neighbour is lost.
@@ -501,6 +530,7 @@ int main(void) {
     test_judge();
     test_response_deadline();
     test_reset_stale_answer();
+    test_response_limit_of_the_request();
     test_takeover_feed();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);

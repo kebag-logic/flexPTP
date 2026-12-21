@@ -558,6 +558,7 @@ typedef struct {
     int64_t cf2;           ///< correctionField of the Pdelay_Resp (ns)
     int64_t cf3;           ///< correctionField of the Pdelay_Resp_Follow_Up (ns)
     double cf3Ns;          ///< the same, fractional ns included (ns), for the rate reported on taking over
+    int64_t responseLimit; ///< how long after t1 its Pdelay_Resp may come (ns), as the interval was when it was sent
 
     // ---- scheduling ----
     uint32_t tmr;          ///< ticks since the last request
