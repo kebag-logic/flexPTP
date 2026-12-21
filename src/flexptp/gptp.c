@@ -57,6 +57,17 @@ uint32_t ptp_gptp_log_to_us(int8_t logInterval) {
     return 1000000u >> (-l);
 }
 
+int64_t ptp_gptp_log_to_ns(int8_t logInterval) {
+    int8_t l = MIN(MAX(logInterval, LOG_INTERVAL_MIN), LOG_INTERVAL_MAX);
+
+    // 10^9 = 2^9 * 1953125: exact down to 2^-9 s
+    if (l >= 0) {
+        return 1000000000ll << l;
+    }
+
+    return 1000000000ll >> (-l);
+}
+
 uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
     uint32_t us = ptp_gptp_log_to_us(logInterval);
     uint32_t tick_us = PTP_HEARTBEAT_TICK_US;

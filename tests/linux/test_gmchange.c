@@ -800,6 +800,21 @@ static void signaling_cuts(void) {
           S.gptp.computeNrr && S.gptp.pdelay.takeoverPtsN == 0 && S.gptp.syncRateN == 0 && S.gptp.syncHist.n == 40);
 }
 
+// the request interval in nanoseconds, exact: 2^-7 s is 7 812 500 ns, not the 7 812 us of the interval in microseconds
+static void interval_ns(void) {
+    check("interval: 2^-7 s is 7812500 ns", ptp_gptp_log_to_ns(-7) == 7812500);
+    check("interval: 2^0 s is 1000000000 ns", ptp_gptp_log_to_ns(0) == 1000000000);
+    check("interval: 2^8 s is 256000000000 ns", ptp_gptp_log_to_ns(8) == 256000000000ll);
+    check("interval: below 2^-7 s and above 2^8 s clamped as in ticks",
+          ptp_gptp_log_to_ns(-128) == 7812500 && ptp_gptp_log_to_ns(127) == 256000000000ll);
+
+    bool same = true;
+    for (int l = -6; l <= 8; l++) {
+        same = same && (ptp_gptp_log_to_ns((int8_t)l) == (int64_t)ptp_gptp_log_to_us((int8_t)l) * 1000);
+    }
+    check("interval: from 2^-6 s up, the interval in microseconds times 1000", same);
+}
+
 int main(void) {
     const double slow = 0.999999992641193;
     const double fast = 0.9999999879784353;
@@ -839,5 +854,6 @@ int main(void) {
     ingress_across_clear();
     signaling_cuts();
     sync_rate_after_cut();
+    interval_ns();
     return failures != 0;
 }

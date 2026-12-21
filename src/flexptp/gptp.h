@@ -151,6 +151,15 @@ uint32_t ptp_gptp_log_to_ticks(int8_t logInterval);
 uint32_t ptp_gptp_log_to_us(int8_t logInterval);
 
 /**
+ * A logarithmic message interval in nanoseconds, exact (as
+ * ptp_gptp_log_to_us(), which loses the half microsecond of 2^-7 s).
+ *
+ * @param logInterval log2 of the interval in seconds
+ * @return the interval in nanoseconds
+ */
+int64_t ptp_gptp_log_to_ns(int8_t logInterval);
+
+/**
  * Refresh the status snapshot that ptp_gptp_get_status() hands out.
  */
 void ptp_gptp_publish_status(void);
