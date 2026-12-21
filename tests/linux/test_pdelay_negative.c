@@ -100,7 +100,6 @@ bool ptp_transmit_enqueue(const RawPtpMessage *pMsg) {
     return true;
 }
 
-
 void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t length, uint8_t domain, uint16_t seq, int8_t logInterval) {
     memset(pHeader, 0, sizeof(*pHeader));
     pHeader->messageType = type;
@@ -1025,6 +1024,187 @@ static void test_shortest_interval(void) {
     }
 }
 
+// the ticks on their grid from the clock's time now, with the timer when it is due before the next, until a request
+// is sent (at most two intervals)
+static void run_until_sent(void) {
+    unsigned before = sSentN;
+    int64_t tick = (sMonoNs / TICK_NS + 1) * TICK_NS;
+    int64_t end = sMonoNs + 2 * INTERVAL_NS;
+
+    while ((sSentN == before) && (sMonoNs < end)) {
+        if ((sTimerAtNs >= 0) && (sTimerAtNs < tick)) {
+            sMonoNs = MAX(sMonoNs, sTimerAtNs);
+            sTimerAtNs = -1;
+            ptp_gptp_pdelay_timer();
+        } else {
+            sMonoNs = tick;
+            tick += TICK_NS;
+            ptp_gptp_pdelay_tick();
+        }
+    }
+}
+
+/**
+ * The task, held up, hands a request to the driver 850 ms after it queued it, and the driver reports its timestamp
+ * lost: the request left then, so the next waits a whole interval from that report, and the margin for an egress
+ * not reported.
+ */
+static void test_lost_timestamp(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        egress();
+        schedule_ticks();
+        int64_t queued = sSentAtNs;
+
+        sMonoNs = queued + 850000000;
+        ptp_gptp_pdelay_req_lost(&sSent, true);
+        int64_t lost = sMonoNs;
+
+        run_until_sent();
+        int64_t ttl = (FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2) * TICK_NS;
+        CHECK(sSentAtNs - lost >= INTERVAL_NS + ttl,
+              "lost timestamp, %s: the next %" PRId64 " ns after the report of the one handed on 850 ms late", profile,
+              sSentAtNs - lost);
+
+        schedule_end();
+    }
+}
+
+/**
+ * At 2^-3 s, a request the task has queued but not yet handed to the driver: ten ticks over 850 ms while it waits
+ * (the task held up) send nothing, as it may still go. It leaves, and the next goes 125 ms after it.
+ */
+static void test_request_still_queued(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        S.gptp.logPdelay = -3;
+        sTicksPerInterval = 4;
+        egress();
+        schedule_ticks();
+        int64_t queued = sSentAtNs;
+        uint16_t seq = PD.seq;
+
+        unsigned before = sSentN;
+        for (int i = 1; i <= 10; i++) {
+            sMonoNs = queued + i * 85000000;
+            ptp_gptp_pdelay_tick();
+            if ((sTimerAtNs >= 0) && (sTimerAtNs <= sMonoNs)) {
+                sTimerAtNs = -1;
+                ptp_gptp_pdelay_timer();
+            }
+        }
+        CHECK(sSentN == before, "still queued, %s: ten ticks over 850 ms send nothing (%u sent)", profile,
+              sSentN - before);
+
+        sMonoNs += 30000;
+        egress();
+        int64_t left = sMonoNs;
+
+        run_until_sent();
+        PtpHeader h;
+        ptp_extract_header(&h, sSent.data);
+        CHECK(sSentN == before + 1 && sSentAtNs - left == INTERVAL_NS / 8 && h.sequenceID == (uint16_t)(seq + 1),
+              "still queued, %s: then #%u goes %" PRId64 " ns after #%u left", profile, h.sequenceID,
+              sSentAtNs - left, seq);
+
+        schedule_end();
+    }
+}
+
+/**
+ * The driver could not send a request (the network stack refused it): it never left, so it is not counted as lost,
+ * and it goes again on the next tick with the same sequenceId.
+ */
+static void test_failed_send(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        egress();
+        schedule_ticks();
+        uint16_t seq = PD.seq;
+        uint32_t lost = PD.lostTotal;
+
+        sMonoNs += 1000000;
+        ptp_gptp_pdelay_req_lost(&sSent, false);
+
+        unsigned before = sSentN;
+        sMonoNs += TICK_NS;
+        ptp_gptp_pdelay_tick();
+        PtpHeader h;
+        ptp_extract_header(&h, sSent.data);
+        CHECK(sSentN == before + 1 && h.sequenceID == seq && PD.lostTotal == lost,
+              "failed send, %s: sent again on the next tick as #%u (#%u failed), %u lost for it", profile,
+              h.sequenceID, seq, (unsigned)(PD.lostTotal - lost));
+
+        TimestampI t1 = ts(1004, 0);
+        RawPtpMessage tx = sSent;
+        tx.ts = t1;
+        tx.pTxCb(&tx);
+        RawPtpMessage resp, fu;
+        answer(&resp, &fu, h.sequenceID, t1, 1000);
+        rx(&resp);
+        rx(&fu);
+        CHECK(!PD.inFlight && PD.lostResponses == 0, "failed send, %s: the request sent again is answered", profile);
+
+        schedule_end();
+    }
+}
+
+/**
+ * While a request the queue refused waits for the next tick, the port holds the sequenceId of the one before, whose
+ * window is closed: late copies of its answer count for nothing.
+ */
+static void test_stale_answer_in_the_gap(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        start();
+        S.gptp.pdelay2011 = milan;
+        sMonoDriven = true;
+        sMonoNs = 10 * INTERVAL_NS;
+        sTicksPerInterval = INTERVAL_NS / TICK_NS;
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) {
+                for (uint32_t k = 1; k < sTicksPerInterval; k++) {
+                    sMonoNs += TICK_NS;
+                    ptp_gptp_pdelay_tick();
+                }
+                sMonoNs += TICK_NS;
+            }
+            exchange(1000, 1000, 0, 0);
+        }
+        bool capable = PD.asCapable;
+
+        RawPtpMessage resp, fu;
+        answer(&resp, &fu, PD.seq, PD.t1, 1010000000);
+        sRefuse = 1;
+        unsigned before = sSentN;
+        for (uint32_t k = 0; k < sTicksPerInterval; k++) {
+            sMonoNs += TICK_NS;
+            ptp_gptp_pdelay_tick();
+        }
+        sMonoNs += 10000000;
+        rx(&resp);
+        sMonoNs += 1000000;
+        rx(&resp);
+        CHECK(sSentN == before && capable && PD.asCapable && !PD.inFlight && PD.multipleTotal == 0,
+              "stale answer, %s: two late answers to the request before, while the refused one waits: no multiple "
+              "responders (%u), asCapable kept", profile, (unsigned)PD.multipleTotal);
+
+        sMonoNs += TICK_NS;
+        ptp_gptp_pdelay_tick();
+        CHECK(sSentN == before + 1 && PD.inFlight, "stale answer, %s: the refused request goes on the next tick",
+              profile);
+
+        schedule_end();
+    }
+}
+
 int main(void) {
     test_raw_exchanges();
     test_median_of_signed_samples();
@@ -1041,6 +1221,10 @@ int main(void) {
     test_refused_request();
     test_reset_keeps_the_interval();
     test_shortest_interval();
+    test_lost_timestamp();
+    test_request_still_queued();
+    test_failed_send();
+    test_stale_answer_in_the_gap();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 
