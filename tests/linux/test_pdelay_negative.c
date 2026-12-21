@@ -945,19 +945,20 @@ static void test_refused_request(void) {
     for (int milan = 0; milan < 2; milan++) {
         const char *profile = milan ? "Milan requester" : "default requester";
 
-        start();
-        S.gptp.pdelay2011 = milan;
-        uint16_t seq = request(ts(1000, 0));
+        schedule_start(milan, 0);
+        egress();
+        uint16_t seq = PD.seq;
 
+        // the queue full on the tick the next is due
         sRefuse = 1;
         unsigned sent = sSentN;
         unsigned events = sReqSentEvents;
-        ptp_gptp_pdelay_tick();
+        schedule_ticks();
         uint32_t lost = PD.lostTotal;
         CHECK(sSentN == sent && sReqSentEvents == events && !PD.inFlight && PD.seq == seq && PD.tmr == UINT16_MAX,
               "refused, %s: nothing sent, none counted as sent, due again on the next tick", profile);
 
-        PD.tmr = UINT16_MAX - 1; // a tick that would not be due by the interval
+        sMonoNs += TICK_NS;
         ptp_gptp_pdelay_tick();
         PtpHeader h;
         ptp_extract_header(&h, sSent.data);
@@ -965,6 +966,8 @@ static void test_refused_request(void) {
                   PD.lostTotal == lost,
               "refused, %s: sent on the next tick as #%u after #%u, no loss counted for it (%u lost)", profile,
               h.sequenceID, seq, (unsigned)(PD.lostTotal - lost));
+
+        schedule_end();
     }
 }
 

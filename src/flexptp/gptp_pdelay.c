@@ -361,12 +361,15 @@ static bool pdelay_send_req(void) {
     PD.responseLimit = pdelay_response_limit_ns(); // of this request: its interval may be changed before the answer
     PD.firstClock = 0;
     PD.otherClock = false;
+
+    bool left = PD.left; // of the request before
     PD.left = false;
 
     // a full queue: not sent, and tried again on the next tick
     if (!ptp_transmit_enqueue(&msg)) {
         PD.inFlight = false;
         PD.seq--;
+        PD.left = left;
         PD.tmr = UINT16_MAX;
         return false;
     }
