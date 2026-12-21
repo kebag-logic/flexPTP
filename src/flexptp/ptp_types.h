@@ -542,6 +542,7 @@ typedef struct {
  */
 typedef struct {
     // ---- the request in flight ----
+    bool requested;        ///< a Pdelay_Req has been sent since the reset: before one, no answer is ours to take
     bool inFlight;         ///< a Pdelay_Req awaits its response
     uint16_t seq;          ///< its sequenceId
     bool haveT1;           ///< its egress timestamp has arrived

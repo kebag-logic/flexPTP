@@ -297,6 +297,7 @@ static void pdelay_send_req(void) {
     msg.ttl = FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS;
 
     // nothing of the new request has arrived yet
+    PD.requested = true;
     PD.inFlight = true;
     PD.haveT1 = false;
     PD.haveResp = false;
@@ -452,6 +453,11 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
 
     if ((reqId.requestingSourceClockIdentity != S.hwoptions.clockIdentity) ||
         (reqId.requestingSourcePortIdentity != PTP_PORT_ID)) {
+        return;
+    }
+
+    // nothing asked since the reset: an answer to the last request before it, whose sequenceId the port still holds
+    if (!PD.requested) {
         return;
     }
 

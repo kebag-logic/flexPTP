@@ -437,6 +437,49 @@ static void test_reset_stale_answer(void) {
 }
 
 /**
+ * Between a reset and the first request after it nothing has been asked: the answers to the last request before the
+ * reset, which still carry the sequenceId the port holds, are not counted, in either profile. No responder is seen,
+ * no loss is counted for a request never sent, and no run towards the multiple-responder cease starts.
+ */
+static void test_reset_gap(void) {
+    static const uint64_t OTHER_ID = 0x02000000000000fdull;
+
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        start();
+        S.gptp.pdelay2011 = (milan != 0);
+        S.gptp.allowedLostResponses = 3;
+        S.gptp.ceaseS = 300;
+        exchange(1000, 1000, 0, 0);
+        exchange(1000, 1000, 0, 0);
+
+        TimestampI t1 = ts(2000, 0);
+        uint16_t seq = request(t1);
+
+        RawPtpMessage resp, fu, other;
+        answer(&resp, &fu, seq, t1, 400000000);
+        other = resp;
+        memcpy(other.data + 20, &OTHER_ID, 8);
+
+        ptp_gptp_pdelay_reset();
+
+        // the same answer twice, and one from another clock
+        rx(&resp);
+        rx(&resp);
+        rx(&other);
+        rx(&fu);
+        CHECK(PD.responses == 0 && !PD.haveResp && !PD.inFlight && !PD.multipleResponders && !PD.otherClock &&
+                  PD.multipleTotal == 0,
+              "gap: %s, answers to the request before the reset are not counted before a new request", profile);
+
+        request(plus(t1, 250000000));
+        CHECK(PD.lostTotal == 0 && PD.lostResponses == 0 && PD.otherRun == 0 && PD.inFlight,
+              "gap: %s, the first request after the reset starts with no loss and no cease run", profile);
+    }
+}
+
+/**
  * The response limit is that of the interval a request was sent at: a message interval request (IEEE 802.1AS-2020
  * 10.6.4.3) that changes the interval before the answer arrives does not move it.
  */
@@ -530,6 +573,7 @@ int main(void) {
     test_judge();
     test_response_deadline();
     test_reset_stale_answer();
+    test_reset_gap();
     test_response_limit_of_the_request();
     test_takeover_feed();
 
