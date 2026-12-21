@@ -200,22 +200,42 @@ static bool port_usable(void) {
 }
 
 /**
- * The current port takes over the clock: it continues at the tuning it has, with a fresh servo.
+ * The current port takes over the clock. In a handover, from the port that followed the same grandmaster until now,
+ * it goes on where that port was: the grandmaster's time is one time whichever port it comes in by, so the servo keeps
+ * its state and takes the next Sync after that port's last one, and the lock earned against this grandmaster stays
+ * (IEEE 802.1AS-2020 10.2.7, 10.2.13: SiteSyncSync passes on the SlavePort's information, and ClockSlaveSync does not
+ * tell the ports apart). Otherwise it continues at the tuning the clock has, with a fresh servo.
  */
-static void take_clock(void) {
+static void take_clock(bool handover) {
     if (sClockPort == gPtpPort) {
         return;
     }
 
-    if (sClockPort >= 0) {
-        S.hwclock = gPtpPorts[sClockPort].hwclock;
+    const PtpCoreState *from = (sClockPort >= 0) ? &gPtpPorts[sClockPort] : NULL;
+
+    if (from != NULL) {
+        S.hwclock = from->hwclock;
     }
     sClockPort = (int8_t)gPtpPort;
+
+    S.slave.messaging.m2sState = SIdle;
+
+    if (handover && (from != NULL)) {
+        S.slave.prevSyncMa = from->slave.prevSyncMa;
+        S.slave.prevSyncSl = from->slave.prevSyncSl;
+        S.slave.prevTimeError = from->slave.prevTimeError;
+        S.slave.fastCompState = from->slave.fastCompState;
+        S.slave.fastCompCntr = from->slave.fastCompCntr;
+
+        S.stats.filtTimeErr = from->stats.filtTimeErr;
+        S.stats.filtAbsTimeErr = from->stats.filtAbsTimeErr;
+        S.stats.locked = from->stats.locked;
+        return;
+    }
 
     S.slave.prevSyncMa = zeroTs;
     S.slave.prevSyncSl = zeroTs;
     S.slave.fastCompState = PTP_FC_IDLE;
-    S.slave.messaging.m2sState = SIdle;
     PTP_SERVO_RESET();
 }
 
@@ -278,7 +298,7 @@ void ptp_gptp_bmca_reselect(void) {
 
     if (slave >= 0) {
         gPtpPort = (uint8_t)slave;
-        take_clock();
+        take_clock((previous >= 0) && (best.gmIdentity == previousGm));
     }
 
     for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
@@ -301,6 +321,14 @@ void ptp_gptp_bmca_reselect(void) {
             } else {
                 B.infoValid = false;
             }
+        }
+
+        // A port that takes the slave role awaits its master's Syncs from now. Sync receipt timeout is a slave port
+        // going without them for syncReceiptTimeout intervals (IEEE 802.1AS-2020 10.7.3.1); as a passive port it took
+        // none, so the ticks counted since the last one it took are not that, and would age the master at once.
+        if ((state == PTP_BMCA_SLAVE) && (S.bmca.state != PTP_BMCA_SLAVE)) {
+            B.syncTmr = 0;
+            B.syncPending = false;
         }
 
         bool wasMaster = (S.bmca.state == PTP_BMCA_MASTER);
