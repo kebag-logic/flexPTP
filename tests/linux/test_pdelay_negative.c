@@ -88,6 +88,32 @@ uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
 void ptp_gptp_bmca_reselect(void) {
 }
 
+// what the exchanges hand to the rate reported on taking over as grandmaster
+static unsigned sIngress, sPoints, sRestarts, sFullClears;
+static double sCf3Ns;
+
+void ptp_gptp_takeover_response_ingress(const TimestampI *pT4) {
+    (void)pT4;
+    sIngress++;
+}
+
+void ptp_gptp_takeover_rate_point(const TimestampI *pT3, double cf3Ns, const TimestampI *pT4) {
+    (void)pT3;
+    (void)pT4;
+    sPoints++;
+    sCf3Ns = cf3Ns;
+}
+
+// the rate history only: the Syncs followed stay for lastGmPhaseChange
+void ptp_gptp_rate_history_cut(void) {
+    sRestarts++;
+}
+
+// the Syncs followed too: never from the peer delay path, which leaves the phase alone
+void ptp_gptp_sync_history_clear(void) {
+    sFullClears++;
+}
+
 void ptp_invoke_user_event_cb(PtpUserEventCode uev) {
     (void)uev;
 }
@@ -299,10 +325,70 @@ static void test_judge(void) {
     CHECK(!PD.asCapable, "judge: meanLinkDelay 801 ns clears asCapable (the threshold, 800 ns)");
 }
 
+/**
+ * The exchanges kept for the rate reported on taking over: each two-step one with its Pdelay_Resp_Follow_Up's
+ * correctionField, fractional ns included; and they start over on an exchange that gives no rate (neighbour rate
+ * ratio not computed, a one-step responder) and when the neighbour is lost.
+ */
+static void test_takeover_feed(void) {
+    start();
+    sIngress = sPoints = sRestarts = sFullClears = 0;
+    exchange(1000, 1000, 0, 0);
+    exchange(1000, 1000, 0, 0);
+    CHECK(sIngress == 2 && sPoints == 2 && sRestarts == 0, "takeover: two exchanges kept (%u, %u, %u)", sIngress,
+          sPoints, sRestarts);
+
+    // a Pdelay_Resp_Follow_Up with a correctionField of -0.5 ns
+    unsigned before = sSentN;
+    ptp_gptp_pdelay_tick();
+    CHECK(sSentN == before + 1, "takeover: a request");
+    PtpHeader req;
+    ptp_extract_header(&req, sSent.data);
+    RawPtpMessage tx = sSent;
+    tx.ts = ts(2000, 0);
+    tx.pTxCb(&tx);
+    RawPtpMessage m;
+    peer_msg(&m, PTP_MT_PDelay_Resp, req.sequenceID, ts(6000, 0), 0, ts(2000, 1000));
+    rx(&m);
+    peer_msg(&m, PTP_MT_PDelay_Resp_Follow_Up, req.sequenceID, ts(6000, 1000), 0, zeroTs);
+    put_be(m.data + 8, (uint64_t)(int64_t)-32768, 8);
+    rx(&m);
+    CHECK(sPoints == 3 && sCf3Ns == -0.5 && PD.cf3 == -1, "takeover: correctionField -0.5 ns kept as %.4f ns", sCf3Ns);
+
+    S.gptp.computeNrr = false;
+    exchange(1000, 1000, 0, 0);
+    exchange(1000, 1000, 0, 0);
+    CHECK(sPoints == 3 && sRestarts == 1, "takeover: neighbour rate ratio not computed, the history starts over once");
+    S.gptp.computeNrr = true;
+    exchange(1000, 1000, 0, 0);
+    CHECK(sPoints == 4 && sRestarts == 2, "takeover: neighbour rate ratio computed again, the history starts over");
+
+    // a one-step response: the turnaround in its correctionField, no t3 in the neighbour's clock
+    before = sSentN;
+    ptp_gptp_pdelay_tick();
+    ptp_extract_header(&req, sSent.data);
+    tx = sSent;
+    tx.ts = ts(3000, 0);
+    tx.pTxCb(&tx);
+    peer_msg(&m, PTP_MT_PDelay_Resp, req.sequenceID, ts(7000, 0), 1000, ts(3000, 2000));
+    m.data[6] = 0x00;
+    rx(&m);
+    CHECK(!PD.inFlight && sPoints == 4 && sRestarts == 3, "takeover: a one-step responder, the history starts over");
+
+    // no answers: the neighbour is lost
+    unsigned restarts = sRestarts;
+    for (int k = 0; k < PTP_GPTP_ALLOWED_LOST_RESPONSES + 3; k++) {
+        ptp_gptp_pdelay_tick();
+    }
+    CHECK(!PD.isMeasuringDelay && sRestarts > restarts, "takeover: the neighbour lost, the history starts over");
+    CHECK(sFullClears == 0, "takeover: the Syncs followed are kept through all of it (%u full clears)", sFullClears);
+}
+
 int main(void) {
     test_raw_exchanges();
     test_median_of_signed_samples();
     test_judge();
+    test_takeover_feed();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 

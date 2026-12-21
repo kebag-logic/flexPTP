@@ -20,13 +20,14 @@ it and can be combined:
 The receive thread runs the roles' handlers; a handler may send.
 """
 
+import math
 import os
 import select
 import socket
 import struct
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
 import gptp
@@ -456,7 +457,10 @@ class GrandMaster:
     one never shortens the next gap. rate_ppb makes the grandmaster time run
     that much faster than CLOCK_REALTIME from the grandmaster's start, and
     drift_ppb_s moves that rate by as much every second from then on (an
-    oscillator that drifts).
+    oscillator that drifts). As the Pdelay responder answers on
+    CLOCK_REALTIME, such a grandmaster is one beyond the neighbour: each
+    Follow_Up carries its rate at the Sync as cumulativeScaledRateOffset
+    (IEEE 802.1AS-2020 11.4.4.3.6).
     """
 
     def __init__(self, ep: Endpoint, *, identity: Optional[bytes] = None, port: int = 1,
@@ -550,13 +554,17 @@ class GrandMaster:
             return
 
         fu_seq = (self.sync_seq + 1000) & 0xFFFF if self.fu_mode == "wrong_seq" else self.sync_seq
+        info = self.fu_info
+        if self.rate_ppb or self.drift_ppb_s:
+            # truncated to the next smaller integer, as 11.4.4.3.6 scales it
+            info = replace(info, cumulative_scaled_rate_offset=math.floor(self.rate_at(t1) * 1e-9 * (1 << 41)))
         fu = gptp.build_follow_up(
             src,
             fu_seq,
             t1 + self.time_offset_ns + self.offset_at(t1),
             domain=self.domain,
             log_interval=self.log_sync,
-            info=self.fu_info,
+            info=info,
         )
 
         if self.fu_delay_s > 0:

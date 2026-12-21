@@ -135,6 +135,8 @@ static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
         // Update once here, not again when that physical port becomes MASTER.
         if (B.gmIdentity != 0 && gm == S.hwoptions.clockIdentity) {
             ptp_gptp_new_time_base();
+        } else if (gm == S.hwoptions.clockIdentity) {
+            ptp_gptp_gm_period_start();
         }
         B.gmIdentity = gm;
         B.gmChanges++;
@@ -467,6 +469,7 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
         B.syncLog = pHeader->logMessagePeriod;
         B.syncTick = S.ticks;
         B.syncPending = true;
+        B.syncGmChanges = B.gmChanges;
 
         // the master's Sync interval paces the reverse sync
         if (B.masterLogSync != pHeader->logMessagePeriod) {
@@ -474,8 +477,9 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
             ptp_gptp_rsync_update();
         }
     } else {
-        if (B.syncPending && (pHeader->sequenceID == B.syncSeq) &&
-            ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog))) {
+        bool matched = B.syncPending && (pHeader->sequenceID == B.syncSeq) &&
+                       ((S.ticks - B.syncTick) <= ptp_gptp_log_to_ticks(B.syncLog));
+        if (matched) {
             B.syncTmr = 0;
         }
         B.syncPending = false;
@@ -495,6 +499,11 @@ void ptp_gptp_bmca_sync_rx(RawPtpMessage *pRawMsg, PtpHeader *pHeader) {
             }
 
             S.gptp.fuInfo = info;
+
+            // the rate reported on taking over trusts sync information only
+            if (matched) {
+                ptp_gptp_source_rate(&info, pHeader->clockIdentity, pHeader->sourcePortID, B.syncGmChanges);
+            }
 
             // rateRatio = (1 + cumulativeScaledRateOffset / 2^41) * neighborRateRatio
             double cumulative = 1.0 + (double)info.cumulativeScaledRateOffset / 2199023255552.0;
