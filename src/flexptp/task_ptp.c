@@ -1076,20 +1076,8 @@ fifo_pop(&sNotificationFIFO, &notification);
             }
         }
 
-#ifdef FLEXPTP_LINUX
-        /* ---- PDELAY TIMER ---- */
-        if (notification & PTN_PDELAY_TIMER) {
-            uint64_t expirations;
-
-            if (read(sPdelayTmrFd, &expirations, sizeof(expirations)) == sizeof(expirations)) {
-                PtpCoreEvent event = {.code = PTP_CEV_PDELAY_TIMER, .w = {.w = 0}, .dw = {.dw = 0}};
-                ptp_process_event(&event);
-            }
-        }
-#endif
-
         /* ---- EVENT ----- */
-        if (notification == PTN_EVENT) {
+        if (notification & PTN_EVENT) {
 
             // pop event from the FIFO
             PtpCoreEvent event;
@@ -1132,6 +1120,19 @@ fifo_pop(&sNotificationFIFO, &notification);
 #endif
             }
         }
+
+#ifdef FLEXPTP_LINUX
+        /* ---- PDELAY TIMER ---- */
+        // after the events queued before it (a link change, a reset): it stays readable until they are taken
+        if ((notification & PTN_PDELAY_TIMER) && !(notification & PTN_EVENT)) {
+            uint64_t expirations;
+
+            if (read(sPdelayTmrFd, &expirations, sizeof(expirations)) == sizeof(expirations)) {
+                PtpCoreEvent event = {.code = PTP_CEV_PDELAY_TIMER, .w = {.w = 0}, .dw = {.dw = 0}};
+                ptp_process_event(&event);
+            }
+        }
+#endif
     }
 
 #ifdef FLEXPTP_LINUX
