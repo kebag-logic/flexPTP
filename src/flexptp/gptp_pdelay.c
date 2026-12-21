@@ -29,12 +29,21 @@
 
 #define NRR_MAX_DEVIATION (1e-3) ///< a ratio further than 1000 ppm from 1 is a step or an outlier, not a rate
 #define RATE_RING_LEN (PTP_GPTP_NRR_WINDOW + 1)
-#define PDELAY_RESPONSE_LIMIT_NS (15006181) ///< Milan response policy, including round trip and clock tolerance
 #define PDELAY_CEASE_RUN (3)          ///< successive requests answered by two clocks that cease the requests
 
 // The 2011 profile uses RESET from Figure 11-8, including both corrigenda.
 static bool pdelay_2011(void) {
     return S.gptp.pdelay2011;
+}
+
+/**
+ * The Milan response policy: how long after its Pdelay_Req (t4 - t1) a
+ * Pdelay_Resp still completes the exchange, half the current request
+ * interval. IEEE 802.1AS-2020 11.2.19 takes a response until the next
+ * request; one in the second half of the interval is left to count as lost.
+ */
+static int64_t pdelay_response_limit_ns(void) {
+    return (int64_t)ldexp(500e6, S.gptp.logPdelay);
 }
 
 // ---- asCapable ----
@@ -178,7 +187,7 @@ static void pdelay_try_complete(void) {
     }
 
     // A late response remains an incomplete exchange until its request interval closes.
-    if (pdelay_2011() && nsI(&PD.t4) - nsI(&PD.t1) > PDELAY_RESPONSE_LIMIT_NS) {
+    if (pdelay_2011() && nsI(&PD.t4) - nsI(&PD.t1) > pdelay_response_limit_ns()) {
         return;
     }
 

@@ -326,6 +326,54 @@ static void test_judge(void) {
 }
 
 /**
+ * The Milan response policy (pdelay2011): a response completes its exchange up to half the current request interval
+ * after the request (t4 - t1), and a later one is left to count as lost. Without the policy a response completes
+ * until the next request (IEEE 802.1AS-2020 11.2.19).
+ */
+static void test_response_deadline(void) {
+    static const struct {
+        int8_t logPdelay;
+        int64_t limit;
+    } at[] = {{0, 500000000}, {-1, 250000000}, {1, 1000000000}};
+
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        int64_t limit = at[i].limit;
+
+        start();
+        S.gptp.pdelay2011 = true;
+        S.gptp.allowedLostResponses = 3;
+        S.gptp.logPdelay = at[i].logPdelay;
+        exchange(1000, 1000, 0, 0);
+        exchange(1000, 1000, 0, 0);
+
+        bool done = true;
+        for (int k = 0; k < 6; k++) {
+            done = exchange(limit, limit, 0, 0) && done;
+        }
+        CHECK(done && PD.asCapable && PD.lostResponses == 0 && PD.meanLinkDelay == 0,
+              "deadline: logPdelay %d, responses %" PRId64 " ns after their requests complete, asCapable kept",
+              at[i].logPdelay, limit);
+
+        // one nanosecond later: each stays open until its interval closes, the fifth in a row clears asCapable
+        bool open = true;
+        for (int k = 0; k < 5; k++) {
+            open = !exchange(limit + 1, limit + 1, 0, 0) && open;
+        }
+        CHECK(open && PD.asCapable && PD.lostResponses == 4,
+              "deadline: logPdelay %d, responses %" PRId64 " ns after their requests are lost, four keep asCapable",
+              at[i].logPdelay, limit + 1);
+        ptp_gptp_pdelay_tick();
+        CHECK(!PD.asCapable, "deadline: logPdelay %d, the fifth clears asCapable", at[i].logPdelay);
+    }
+
+    start();
+    exchange(1000, 1000, 0, 0);
+    exchange(1000, 1000, 0, 0);
+    CHECK(exchange(900000000, 900000000, 0, 0) && PD.asCapable,
+          "deadline: without the policy a response 900 ms after its request completes");
+}
+
+/**
  * The exchanges kept for the rate reported on taking over: each two-step one with its Pdelay_Resp_Follow_Up's
  * correctionField, fractional ns included; and they start over on an exchange that gives no rate (neighbour rate
  * ratio not computed, a one-step responder) and when the neighbour is lost.
@@ -388,6 +436,7 @@ int main(void) {
     test_raw_exchanges();
     test_median_of_signed_samples();
     test_judge();
+    test_response_deadline();
     test_takeover_feed();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
