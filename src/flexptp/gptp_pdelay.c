@@ -350,6 +350,9 @@ static void pdelay_send_req(void) {
     PD.firstClock = 0;
     PD.otherClock = false;
 
+    // the interval to the next request runs from here
+    PD.sentNs = ptp_monotonic_ns();
+
     ptp_transmit_enqueue(&msg);
 
     PTP_IUEV(PTP_UEV_PDELAY_REQ_SENT);
@@ -417,6 +420,8 @@ static bool pdelay_cease_close(void) {
     return true;
 }
 
+static void pdelay_due(void);
+
 void ptp_gptp_pdelay_tick(void) {
     if (!S.gptp.linkUp || S.gptp.pdelayStopped) {
         return;
@@ -444,6 +449,41 @@ void ptp_gptp_pdelay_tick(void) {
         return;
     }
 
+    pdelay_due();
+}
+
+void ptp_gptp_pdelay_timer(void) {
+    // the expiry of a hold that a reset, or a tick that sent the request, has ended since
+    if (!PD.held || !S.gptp.enabled || !S.gptp.linkUp || S.gptp.pdelayStopped) {
+        return;
+    }
+
+    pdelay_due();
+}
+
+/**
+ * A request is due by the ticks. The interval runs from the last request
+ * sent: IEEE 802.1AS-2020 11.2.19.2.1 and Figure 11-9 restart
+ * pdelayIntervalTimer as each request is sent, and send the next when
+ * currentTime - pdelayIntervalTimer >= pdelayReqInterval (its value from
+ * 11.5.2.2). On the monotonic clock the interval may not have passed yet:
+ * when the tick that sent the last request was handled late, and this one on
+ * time. The request is then held until it has, and sent by the Pdelay timer
+ * (or by a later tick, should no timer fire). No interval is shorter than its
+ * value; a held one is longer only by the latency of one wake.
+ *
+ * Until the next request is sent, the one before still takes its answer.
+ */
+static void pdelay_due(void) {
+    int64_t next = PD.sentNs + (int64_t)ptp_gptp_log_to_us(S.gptp.logPdelay) * 1000;
+
+    if (PD.requested && (ptp_monotonic_ns() < next)) {
+        PD.held = true;
+        ptp_pdelay_timer_set(next);
+        return;
+    }
+
+    PD.held = false;
     PD.tmr = 0;
 
     // the request before had its window: one responder clears an earlier

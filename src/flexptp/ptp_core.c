@@ -278,6 +278,9 @@ void ptp_process_event(const PtpCoreEvent *event) {
     case PTP_CEV_GPTP_APPLY: {
         ptp_gptp_apply();
     } break;
+    case PTP_CEV_PDELAY_TIMER: {
+        ptp_gptp_pdelay_timer();
+    } break;
     default:
         break;
     }

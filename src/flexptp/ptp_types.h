@@ -563,6 +563,8 @@ typedef struct {
 
     // ---- scheduling ----
     uint32_t tmr;          ///< ticks since the last request
+    int64_t sentNs;        ///< when the last request was sent (ns, ptp_monotonic_ns())
+    bool held;             ///< the next request is due on the ticks, but its interval has not passed yet
 
     // ---- neighborRateRatio ----
     PtpGptpRatePoint ratePts[PTP_GPTP_NRR_WINDOW + 1]; ///< ring of the latest (t3, t4) pairs

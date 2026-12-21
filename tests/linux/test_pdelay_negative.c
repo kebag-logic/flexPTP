@@ -16,6 +16,7 @@
 // the way would turn -80 into a delay of 2^64 - 80 ns and clear asCapable.
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -24,6 +25,7 @@
 #include "flexptp/event.h"
 #include "flexptp/gptp.h"
 #include "flexptp/gptp_status.h"
+#include "flexptp/minmax.h"
 #include "flexptp/msg_utils.h"
 #include "flexptp/ptp_core.h"
 #include "flexptp/task_ptp.h"
@@ -60,9 +62,31 @@ const TimestampI zeroTs = {0, 0};
 static RawPtpMessage sSent; // the last message handed to the transmit queue
 static unsigned sSentN;
 
+// the monotonic clock: set by a test that drives it, otherwise every reading is an hour after the one before, longer
+// than any request interval, so that no request is held
+static bool sMonoDriven;
+static int64_t sMonoNs;
+static int64_t sSentAtNs; // the clock when the last message was handed to the transmit queue
+
+int64_t ptp_monotonic_ns(void) {
+    if (!sMonoDriven) {
+        sMonoNs += 3600 * 1000000000ll;
+    }
+    return sMonoNs;
+}
+
+// the Pdelay timer: when it is set for, -1 when it is not
+static int64_t sTimerAtNs = -1;
+
+bool ptp_pdelay_timer_set(int64_t at_ns) {
+    sTimerAtNs = at_ns;
+    return true;
+}
+
 bool ptp_transmit_enqueue(const RawPtpMessage *pMsg) {
     sSent = *pMsg;
     sSentN++;
+    sSentAtNs = sMonoNs;
     return true;
 }
 
@@ -79,10 +103,18 @@ void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t leng
     pHeader->sourcePortID = PTP_PORT_ID;
 }
 
-// a request on every tick
+// a request on every tick, unless a test sets the daemon's 32 ticks of 31.25 ms to the second
+static uint32_t sTicksPerInterval = 1;
+
 uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
     (void)logInterval;
-    return 1;
+    return sTicksPerInterval;
+}
+
+// as gptp.c: 2^logInterval s, from 7.8 ms to 256 s
+uint32_t ptp_gptp_log_to_us(int8_t logInterval) {
+    int l = (logInterval < -7) ? -7 : ((logInterval > 8) ? 8 : logInterval);
+    return (l >= 0) ? (1000000u << l) : (1000000u >> -l);
 }
 
 void ptp_gptp_bmca_reselect(void) {
@@ -620,6 +652,178 @@ static void test_takeover_feed(void) {
     CHECK(sFullClears == 0, "takeover: the Syncs followed are kept through all of it (%u full clears)", sFullClears);
 }
 
+// ---- the send schedule ----
+
+#define TICK_NS ((int64_t)PTP_HEARTBEAT_TICK_US * 1000)
+#define INTERVAL_NS ((int64_t)1000000000)
+
+static uint32_t sRng;
+
+// how late the task handles a wake: mostly 20-100 us, one in eight 600-900 us
+static int64_t wake_latency(void) {
+    sRng = sRng * 1664525u + 1013904223u;
+    uint32_t r = sRng >> 8;
+    return (r % 8 == 0) ? 600000 + r % 300000 : 20000 + r % 80000;
+}
+
+/**
+ * The PTP task over `n` requests at the 1 s interval: a heartbeat tick every 31.25 ms of the monotonic clock and the
+ * Pdelay timer's expiry, each handled one wake latency late, in the order they are handled. No request is answered.
+ * With `timer` false the timer never fires: the ticks alone. The intervals between the requests in `out`; the
+ * requests the timer sent counted in `byTimer`.
+ */
+static void schedule_run(bool milan, bool timer, int n, int64_t *out, int *byTimer) {
+    start();
+    S.gptp.pdelay2011 = milan;
+    sTicksPerInterval = INTERVAL_NS / TICK_NS;
+    sMonoDriven = true;
+    sMonoNs = 0;
+    sTimerAtNs = -1;
+    sRng = 1;
+    *byTimer = 0;
+
+    int64_t tickAt = TICK_NS;
+    int64_t tickWake = tickAt + wake_latency();
+    int64_t timerWake = INT64_MAX;
+    int64_t last = -1;
+    int k = 0;
+
+    while (k < n) {
+        // the timer set again since its last expiry: one wake latency after the time it is set for
+        if (sTimerAtNs >= 0) {
+            timerWake = timer ? MAX(sTimerAtNs, sMonoNs) + wake_latency() : INT64_MAX;
+            sTimerAtNs = -1;
+        }
+
+        unsigned before = sSentN;
+        bool fromTimer = timerWake < tickWake;
+
+        if (fromTimer) {
+            sMonoNs = MAX(sMonoNs, timerWake);
+            timerWake = INT64_MAX;
+            ptp_gptp_pdelay_timer();
+        } else {
+            sMonoNs = MAX(sMonoNs, tickWake);
+            tickAt += TICK_NS;
+            tickWake = tickAt + wake_latency();
+            ptp_gptp_pdelay_tick();
+        }
+
+        if (sSentN == before) {
+            continue;
+        }
+
+        if (last >= 0) {
+            out[k++] = sSentAtNs - last;
+            *byTimer += fromTimer;
+        }
+        last = sSentAtNs;
+    }
+
+    sMonoDriven = false;
+    sTicksPerInterval = 1;
+}
+
+/**
+ * IEEE 802.1AS-2020 11.2.19.2.1, Figure 11-9: the request interval runs from the last request sent. The task handles
+ * some ticks late: a request sent on a late tick, then a tick handled on time, would make an interval shorter than
+ * 1 s. Over 1000 requests none is, and they keep the cadence: the mean interval within 0.1 % of 1 s.
+ */
+static void test_send_schedule(void) {
+    enum { N = 1000 };
+    static int64_t iv[N];
+
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        for (int timer = 1; timer >= 0; timer--) {
+            const char *wake = timer ? "ticks and timer" : "ticks alone";
+            int byTimer;
+            schedule_run(milan, timer, N, iv, &byTimer);
+
+            int64_t lo = INT64_MAX;
+            int64_t sum = 0;
+            for (int i = 0; i < N; i++) {
+                lo = MIN(lo, iv[i]);
+                sum += iv[i];
+            }
+            double mean = (double)sum / N;
+
+            CHECK(lo >= INTERVAL_NS, "schedule, %s, %s: shortest of %d intervals %" PRId64 " ns, not below 1 s",
+                  profile, wake, N, lo);
+
+            if (timer) {
+                CHECK(fabs(mean - INTERVAL_NS) <= 1e-3 * INTERVAL_NS,
+                      "schedule, %s: mean interval %.0f ns, within 0.1 %% of 1 s", profile, mean);
+                CHECK(byTimer > 0, "schedule, %s: %d of %d requests held to the end of their interval", profile,
+                      byTimer, N);
+            }
+        }
+    }
+}
+
+/**
+ * A request held past its tick: the request before still takes its answer until it is sent, and an expiry of the
+ * timer after a reset sends nothing.
+ */
+static void test_held_request(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        start();
+        S.gptp.pdelay2011 = milan;
+        sTicksPerInterval = INTERVAL_NS / TICK_NS;
+        sMonoDriven = true;
+        sTimerAtNs = -1;
+
+        // the first request on a tick handled 500 us late
+        sMonoNs = 10 * INTERVAL_NS + 500000;
+        TimestampI t1 = ts(1000, 0);
+        uint16_t seq = request(t1);
+
+        // the ticks of the next second, the last one handled on time
+        unsigned before = sSentN;
+        for (uint32_t i = 1; i < sTicksPerInterval; i++) {
+            sMonoNs = 10 * INTERVAL_NS + i * TICK_NS;
+            ptp_gptp_pdelay_tick();
+        }
+        sMonoNs = 11 * INTERVAL_NS;
+        ptp_gptp_pdelay_tick();
+        CHECK(sSentN == before && PD.held && sTimerAtNs == 11 * INTERVAL_NS + 500000,
+              "held, %s: the tick 500 us early sends nothing, the timer is set for the end of the interval", profile);
+
+        // the answer comes while the request is held
+        RawPtpMessage resp, fu;
+        answer(&resp, &fu, seq, t1, 1000);
+        rx(&resp);
+        rx(&fu);
+        CHECK(!PD.inFlight && PD.delayValid && PD.lostResponses == 0,
+              "held, %s: the request before completes with an answer that comes while the next is held", profile);
+
+        // the timer
+        sMonoNs = 11 * INTERVAL_NS + 500000 + 50000;
+        ptp_gptp_pdelay_timer();
+        CHECK(sSentN == before + 1 && !PD.held && sSentAtNs - (10 * INTERVAL_NS + 500000) == INTERVAL_NS + 50000,
+              "held, %s: the timer sends it, %" PRId64 " ns after the one before", profile,
+              sSentAtNs - (10 * INTERVAL_NS + 500000));
+
+        // held again, then a reset: the timer's expiry is for a request no longer held
+        sMonoNs += INTERVAL_NS - 1;
+        PD.tmr = sTicksPerInterval - 1;
+        ptp_gptp_pdelay_tick();
+        bool held = PD.held;
+        before = sSentN;
+        ptp_gptp_pdelay_reset();
+        sMonoNs += 1;
+        ptp_gptp_pdelay_timer();
+        CHECK(held && PD.tmr == UINT16_MAX && sSentN == before,
+              "held, %s: after a reset the timer sends nothing; the first request goes on the next tick", profile);
+
+        sMonoDriven = false;
+        sTicksPerInterval = 1;
+    }
+}
+
 int main(void) {
     test_raw_exchanges();
     test_median_of_signed_samples();
@@ -630,6 +834,8 @@ int main(void) {
     test_run_start();
     test_response_limit_of_the_request();
     test_takeover_feed();
+    test_send_schedule();
+    test_held_request();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 

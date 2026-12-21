@@ -80,6 +80,23 @@ uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
     return 1;
 }
 
+uint32_t ptp_gptp_log_to_us(int8_t logInterval) {
+    (void)logInterval;
+    return 1000000;
+}
+
+// the monotonic clock: a whole interval and more passes between two readings, so no request is held
+int64_t ptp_monotonic_ns(void) {
+    static int64_t ns;
+    ns += 2000000000;
+    return ns;
+}
+
+bool ptp_pdelay_timer_set(int64_t at_ns) {
+    (void)at_ns;
+    return true;
+}
+
 static unsigned sReselects; // asCapable changes reach the BMCA through this
 
 void ptp_gptp_bmca_reselect(void) {

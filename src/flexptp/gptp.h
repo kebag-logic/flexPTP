@@ -179,6 +179,12 @@ void ptp_gptp_pdelay_seed(uint32_t entropy);
 void ptp_gptp_pdelay_tick(void);
 
 /**
+ * The Pdelay timer has expired: send the held Pdelay_Req if its interval has
+ * passed.
+ */
+void ptp_gptp_pdelay_timer(void);
+
+/**
  * Decide asCapable again, after its thresholds changed.
  */
 void ptp_gptp_pdelay_judge(void);

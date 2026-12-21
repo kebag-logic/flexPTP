@@ -58,6 +58,18 @@ bool ptp_aux_timer_set(uint32_t period_us) {
     return true;
 }
 
+// the monotonic clock: a whole interval and more passes between two readings, so no Pdelay_Req is held
+int64_t ptp_monotonic_ns(void) {
+    static int64_t ns;
+    ns += 2000000000;
+    return ns;
+}
+
+bool ptp_pdelay_timer_set(int64_t at_ns) {
+    (void)at_ns;
+    return true;
+}
+
 // no TLV in the profile: the headers are what is tested
 const PtpProfileTlvElement *ptp_tlv_chain_preset_get(const char *pName) {
     (void)pName;
