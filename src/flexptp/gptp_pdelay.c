@@ -29,12 +29,36 @@
 
 #define NRR_MAX_DEVIATION (1e-3) ///< a ratio further than 1000 ppm from 1 is a step or an outlier, not a rate
 #define RATE_RING_LEN (PTP_GPTP_NRR_WINDOW + 1)
-#define PDELAY_RESPONSE_LIMIT_NS (15006181) ///< Milan response policy, including round trip and clock tolerance
+#define PDELAY_RESPONSE_LIMIT_MIN_NS (15006181) ///< the Milan response policy never asks for less: the responder's 15 ms, round trip and clock tolerance
+#define PDELAY_RESPONSE_LIMIT_LOG_MAX (32) ///< the longest interval the limit follows: half of it in ns still fits int64
 #define PDELAY_CEASE_RUN (3)          ///< successive requests answered by two clocks that cease the requests
 
 // The 2011 profile uses RESET from Figure 11-8, including both corrigenda.
 static bool pdelay_2011(void) {
     return S.gptp.pdelay2011;
+}
+
+/**
+ * The Milan response policy: how long after its Pdelay_Req (t4 - t1) a
+ * Pdelay_Resp still completes the exchange, half the current request
+ * interval and never less than PDELAY_RESPONSE_LIMIT_MIN_NS. IEEE
+ * 802.1AS-2020 11.2.19 takes a response until the next request; one in the
+ * second half of the interval is left to count as lost. Taken when the
+ * request is sent, from the interval it is sent at.
+ *
+ * Half the interval is no clause's figure: it is where conformance testing
+ * separates a late response that still counts from one that does not. It
+ * departs from Milan v1.2 4.2.6.2.6, by which responses later than 10 ms
+ * but before the next request should not clear asCapable: here those of the
+ * second half of the interval do, once more than the allowed number are
+ * lost in a row.
+ */
+static int64_t pdelay_response_limit_ns(void) {
+    // an interval beyond any a port is given is capped, so that the conversion below is defined for every value
+    int log = (S.gptp.logPdelay > PDELAY_RESPONSE_LIMIT_LOG_MAX) ? PDELAY_RESPONSE_LIMIT_LOG_MAX : S.gptp.logPdelay;
+    int64_t half = (int64_t)ldexp(500e6, log);
+
+    return (half > PDELAY_RESPONSE_LIMIT_MIN_NS) ? half : PDELAY_RESPONSE_LIMIT_MIN_NS;
 }
 
 // ---- asCapable ----
@@ -178,7 +202,7 @@ static void pdelay_try_complete(void) {
     }
 
     // A late response remains an incomplete exchange until its request interval closes.
-    if (pdelay_2011() && nsI(&PD.t4) - nsI(&PD.t1) > PDELAY_RESPONSE_LIMIT_NS) {
+    if (pdelay_2011() && nsI(&PD.t4) - nsI(&PD.t1) > PD.responseLimit) {
         return;
     }
 
@@ -194,8 +218,21 @@ static void pdelay_try_complete(void) {
     PD.selfResponder = false;
 
     // a one-step responder gives no t3 in its own clock: no rate from it
-    if (S.gptp.computeNrr && !PD.oneStep) {
+    bool rate = S.gptp.computeNrr && !PD.oneStep;
+
+    // a switch to or from exchanges without a rate: the history kept for the rate reported on taking over does not
+    // run on across it, as the link delay the Syncs are corrected by changes its source too (the Syncs stay for
+    // lastGmPhaseChange)
+    if (PD.completed && (rate != PD.lastGaveRate)) {
+        ptp_gptp_rate_history_cut();
+    }
+
+    PD.completed = true;
+    PD.lastGaveRate = rate;
+
+    if (rate) {
         pdelay_update_nrr();
+        ptp_gptp_takeover_rate_point(&PD.t3, PD.cf3Ns, &PD.t4);
     }
 
     if (S.gptp.computeDelay) {
@@ -263,12 +300,14 @@ static void pdelay_send_req(void) {
     msg.ttl = FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS;
 
     // nothing of the new request has arrived yet
+    PD.requested = true;
     PD.inFlight = true;
     PD.haveT1 = false;
     PD.haveResp = false;
     PD.haveRespFollowUp = false;
     PD.responses = 0;
     PD.lostBeforeExchange = PD.lostResponses;
+    PD.responseLimit = pdelay_response_limit_ns(); // of this request: its interval may be changed before the answer
     PD.firstClock = 0;
     PD.otherClock = false;
 
@@ -279,8 +318,20 @@ static void pdelay_send_req(void) {
 
 // ---- interface ----
 
+void ptp_gptp_pdelay_seed(uint32_t entropy) {
+    PD.seq = (uint16_t)(entropy ^ (entropy >> 16));
+}
+
 void ptp_gptp_pdelay_reset(void) {
+    // The sequenceId runs on across the reset (the MDPdelayReq state machine of IEEE 802.1AS-2020 11.2.19 does not
+    // put it back to a fixed value when it starts over; the clause number of that state is not verified here): an
+    // answer to a request from before the reset, or that request's egress timestamp, then names an older request
+    // and completes nothing.
+    uint16_t seq = PD.seq;
+
     memset(&PD, 0, sizeof(PD));
+
+    PD.seq = seq;
 
     PD.nrr = 1.0;
 
@@ -317,6 +368,7 @@ static bool pdelay_cease_close(void) {
     PD.nrrValid = false;
     PD.ratePtsN = 0;
     PD.ratePtsHead = 0;
+    ptp_gptp_rate_history_cut();
     ptp_gptp_pdelay_judge();
 
     CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
@@ -385,6 +437,7 @@ void ptp_gptp_pdelay_tick(void) {
             PD.ratePtsHead = 0;
             PD.nrrValid = false;
             PD.nrr = 1.0;
+            ptp_gptp_rate_history_cut();
 
             PD.delayN = 0;
             PD.delayHead = 0;
@@ -408,6 +461,11 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
 
     if ((reqId.requestingSourceClockIdentity != S.hwoptions.clockIdentity) ||
         (reqId.requestingSourcePortIdentity != PTP_PORT_ID)) {
+        return;
+    }
+
+    // nothing asked since the reset: an answer to the last request before it, whose sequenceId the port still holds
+    if (!PD.requested) {
         return;
     }
 
@@ -460,6 +518,7 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
         PD.cf2 = (int64_t)pHeader->correction_ns;
         PD.haveResp = true;
         PD.oneStep = !pHeader->flags.PTP_TWO_STEP;
+        ptp_gptp_takeover_response_ingress(&PD.t4);
 
         // a one-step responder: the turnaround is in the correctionField, no Follow_Up comes
         if (PD.oneStep) {
@@ -467,6 +526,7 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
             nsToTsI(&PD.t3, PD.cf2);
             PD.cf2 = 0;
             PD.cf3 = 0;
+            PD.cf3Ns = 0.0;
             PD.haveRespFollowUp = true;
         }
 
@@ -483,6 +543,7 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
 
         ptp_extract_timestamps(&PD.t3, (void *)pRawMsg->data, 1);
         PD.cf3 = (int64_t)pHeader->correction_ns;
+        PD.cf3Ns = (double)PD.cf3 + (double)pHeader->correction_subns / 65536.0;
         PD.haveRespFollowUp = true;
 
         PTP_IUEV(PTP_UEV_PDELAY_RESP_FOLLOW_UP_RECVED);

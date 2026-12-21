@@ -88,6 +88,32 @@ uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
 void ptp_gptp_bmca_reselect(void) {
 }
 
+// what the exchanges hand to the rate reported on taking over as grandmaster
+static unsigned sIngress, sPoints, sRestarts, sFullClears;
+static double sCf3Ns;
+
+void ptp_gptp_takeover_response_ingress(const TimestampI *pT4) {
+    (void)pT4;
+    sIngress++;
+}
+
+void ptp_gptp_takeover_rate_point(const TimestampI *pT3, double cf3Ns, const TimestampI *pT4) {
+    (void)pT3;
+    (void)pT4;
+    sPoints++;
+    sCf3Ns = cf3Ns;
+}
+
+// the rate history only: the Syncs followed stay for lastGmPhaseChange
+void ptp_gptp_rate_history_cut(void) {
+    sRestarts++;
+}
+
+// the Syncs followed too: never from the peer delay path, which leaves the phase alone
+void ptp_gptp_sync_history_clear(void) {
+    sFullClears++;
+}
+
 void ptp_invoke_user_event_cb(PtpUserEventCode uev) {
     (void)uev;
 }
@@ -299,10 +325,309 @@ static void test_judge(void) {
     CHECK(!PD.asCapable, "judge: meanLinkDelay 801 ns clears asCapable (the threshold, 800 ns)");
 }
 
+/**
+ * The Milan response policy (pdelay2011): a response completes its exchange up to half the current request interval
+ * after the request (t4 - t1), and at the shortest intervals up to 15.006181 ms as before; a later one is left to
+ * count as lost. Without the policy a response completes until the next request (IEEE 802.1AS-2020 11.2.19).
+ */
+static void test_response_deadline(void) {
+    static const struct {
+        int8_t logPdelay;
+        int64_t limit;
+    } at[] = {{0, 500000000}, {-1, 250000000}, {1, 1000000000}, {-5, 15625000}, {-6, 15006181}, {-7, 15006181}};
+
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        int64_t limit = at[i].limit;
+
+        start();
+        S.gptp.pdelay2011 = true;
+        S.gptp.allowedLostResponses = 3;
+        S.gptp.logPdelay = at[i].logPdelay;
+        exchange(1000, 1000, 0, 0);
+        exchange(1000, 1000, 0, 0);
+
+        bool done = true;
+        for (int k = 0; k < 6; k++) {
+            done = exchange(limit, limit, 0, 0) && done;
+        }
+        CHECK(done && PD.asCapable && PD.lostResponses == 0 && PD.meanLinkDelay == 0,
+              "deadline: logPdelay %d, responses %" PRId64 " ns after their requests complete, asCapable kept",
+              at[i].logPdelay, limit);
+
+        // one nanosecond later: each stays open until its interval closes, the fifth in a row clears asCapable
+        bool open = true;
+        for (int k = 0; k < 5; k++) {
+            open = !exchange(limit + 1, limit + 1, 0, 0) && open;
+        }
+        CHECK(open && PD.asCapable && PD.lostResponses == 4,
+              "deadline: logPdelay %d, responses %" PRId64 " ns after their requests are lost, four keep asCapable",
+              at[i].logPdelay, limit + 1);
+        ptp_gptp_pdelay_tick();
+        CHECK(!PD.asCapable, "deadline: logPdelay %d, the fifth clears asCapable", at[i].logPdelay);
+    }
+
+    start();
+    exchange(1000, 1000, 0, 0);
+    exchange(1000, 1000, 0, 0);
+    CHECK(exchange(900000000, 900000000, 0, 0) && PD.asCapable,
+          "deadline: without the policy a response 900 ms after its request completes");
+
+    // an interval no port is given: the limit stays a number of nanoseconds, the longest one taken
+    static const int8_t beyond[] = {35, 127};
+    for (size_t i = 0; i < sizeof(beyond) / sizeof(beyond[0]); i++) {
+        start();
+        S.gptp.pdelay2011 = true;
+        S.gptp.logPdelay = beyond[i];
+        bool done = exchange(3600000000000ll, 3600000000000ll, 0, 0);
+        done = exchange(3600000000000ll, 3600000000000ll, 0, 0) && done;
+        CHECK(done && PD.asCapable, "deadline: logPdelay %d, a response an hour after its request completes",
+              beyond[i]);
+    }
+}
+
+/**
+ * A request sent at t1: its sequenceId.
+ */
+static uint16_t request(TimestampI t1) {
+    ptp_gptp_pdelay_tick();
+
+    PtpHeader req;
+    ptp_extract_header(&req, sSent.data);
+
+    RawPtpMessage tx = sSent;
+    tx.ts = t1;
+    tx.pTxCb(&tx);
+
+    return req.sequenceID;
+}
+
+/**
+ * The neighbour's answer to request `seq` sent at t1, received `age` after it: its clock is 4000 s ahead of ours at
+ * the same rate, and the link has no delay.
+ */
+static void answer(RawPtpMessage *resp, RawPtpMessage *fu, uint16_t seq, TimestampI t1, int64_t age) {
+    TimestampI t2 = plus(t1, 4000 * 1000000000ll);
+    peer_msg(resp, PTP_MT_PDelay_Resp, seq, t2, 0, plus(t1, age));
+    peer_msg(fu, PTP_MT_PDelay_Resp_Follow_Up, seq, plus(t2, age), 0, zeroTs);
+}
+
+/**
+ * A reset of the port between a request and its answer (the link went down and came back): the next request does
+ * not take the sequenceId of the one before the reset (the MDPdelayReq state machine of IEEE 802.1AS-2020 11.2.19
+ * does not put it back to a fixed value when it starts over; the clause number of that state is not verified here),
+ * so that answer, and that request's egress timestamp, belong to no open exchange.
+ */
+static void test_reset_stale_answer(void) {
+    start();
+    S.gptp.pdelay2011 = true;
+
+    TimestampI t1 = ts(1000, 0);
+    uint16_t before = request(t1);
+    RawPtpMessage oldTx = sSent;
+    oldTx.ts = t1;
+
+    RawPtpMessage resp, fu;
+    answer(&resp, &fu, before, t1, 400000000);
+
+    // the reset, and the next request 250 ms after the first
+    ptp_gptp_pdelay_reset();
+    TimestampI t1b = plus(t1, 250000000);
+    uint16_t after = request(t1b);
+    CHECK(after == (uint16_t)(before + 1), "reset: the sequenceId runs on, %u then %u", before, after);
+
+    rx(&resp);
+    rx(&fu);
+    oldTx.pTxCb(&oldTx);
+    CHECK(PD.inFlight && !PD.haveResp && !PD.delayValid && !PD.asCapable && nsI(&PD.t1) == nsI(&t1b),
+          "reset: the answer to the request before it completes nothing (meanLinkDelay %" PRId64 " ns)",
+          PD.meanLinkDelay);
+
+    answer(&resp, &fu, after, t1b, 1000);
+    rx(&resp);
+    rx(&fu);
+    CHECK(!PD.inFlight && PD.delayValid && PD.meanLinkDelay == 0, "reset: the new request's own answer completes it");
+}
+
+/**
+ * Between a reset and the first request after it nothing has been asked: the answers to the last request before the
+ * reset, which still carry the sequenceId the port holds, are not counted, in either profile. No responder is seen,
+ * no loss is counted for a request never sent, and no run towards the multiple-responder cease starts.
+ */
+static void test_reset_gap(void) {
+    static const uint64_t OTHER_ID = 0x02000000000000fdull;
+
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        start();
+        S.gptp.pdelay2011 = (milan != 0);
+        S.gptp.allowedLostResponses = 3;
+        S.gptp.ceaseS = 300;
+        exchange(1000, 1000, 0, 0);
+        exchange(1000, 1000, 0, 0);
+
+        TimestampI t1 = ts(2000, 0);
+        uint16_t seq = request(t1);
+
+        RawPtpMessage resp, fu, other;
+        answer(&resp, &fu, seq, t1, 400000000);
+        other = resp;
+        memcpy(other.data + 20, &OTHER_ID, 8);
+
+        ptp_gptp_pdelay_reset();
+
+        // the same answer twice, and one from another clock
+        rx(&resp);
+        rx(&resp);
+        rx(&other);
+        rx(&fu);
+        CHECK(PD.responses == 0 && !PD.haveResp && !PD.inFlight && !PD.multipleResponders && !PD.otherClock &&
+                  PD.multipleTotal == 0,
+              "gap: %s, answers to the request before the reset are not counted before a new request", profile);
+
+        request(plus(t1, 250000000));
+        CHECK(PD.lostTotal == 0 && PD.lostResponses == 0 && PD.otherRun == 0 && PD.inFlight,
+              "gap: %s, the first request after the reset starts with no loss and no cease run", profile);
+    }
+}
+
+/**
+ * A new run of the stack starts its Pdelay_Req sequenceId where its seed puts it, not at a fixed value: the answer to
+ * the first request of the run before, still on its way, names no request of this run. From there the sequenceId
+ * counts up by one, across 65535 too.
+ */
+static void test_run_start(void) {
+    start();
+    S.gptp.pdelay2011 = true;
+    ptp_gptp_pdelay_seed(0x1234abcd);
+    ptp_gptp_pdelay_reset();
+
+    TimestampI t1 = ts(1000, 0);
+    uint16_t first = request(t1);
+
+    RawPtpMessage resp, fu;
+    answer(&resp, &fu, first, t1, 400000000);
+
+    // the next run: nothing kept but what the seed gives
+    start();
+    S.gptp.pdelay2011 = true;
+    ptp_gptp_pdelay_seed(0x9e3779b9);
+    ptp_gptp_pdelay_reset();
+
+    TimestampI t1b = plus(t1, 250000000);
+    uint16_t again = request(t1b);
+    rx(&resp);
+    rx(&fu);
+    CHECK(again != first && PD.inFlight && !PD.haveResp && !PD.delayValid,
+          "start: the first request of a run is %u, that of the run before was %u, whose answer completes nothing",
+          again, first);
+
+    start();
+    ptp_gptp_pdelay_seed(0x0000fffe);
+    ptp_gptp_pdelay_reset();
+    uint16_t a = request(t1);
+    uint16_t b = request(plus(t1, 1000000000));
+    CHECK(a == 0xffff && b == 0, "start: seeded at 65534, the requests carry %u then %u", a, b);
+}
+
+/**
+ * The response limit is that of the interval a request was sent at: a message interval request (IEEE 802.1AS-2020
+ * 10.6.4.3) that changes the interval before the answer arrives does not move it.
+ */
+static void test_response_limit_of_the_request(void) {
+    static const struct {
+        int8_t to;
+        int64_t age;
+        bool completes;
+    } at[] = {{-3, 200000000, true}, {1, 600000000, false}};
+
+    for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        start();
+        S.gptp.pdelay2011 = true;
+
+        TimestampI t1 = ts(1000, 0);
+        uint16_t seq = request(t1);
+        S.gptp.logPdelay = at[i].to;
+
+        RawPtpMessage resp, fu;
+        answer(&resp, &fu, seq, t1, at[i].age);
+        rx(&resp);
+        rx(&fu);
+        CHECK(PD.inFlight == !at[i].completes,
+              "limit: a request sent at logPdelay 0, then the interval set to %d: an answer after %" PRId64 " ns %s",
+              at[i].to, at[i].age, at[i].completes ? "completes" : "is left to count as lost");
+    }
+}
+
+/**
+ * The exchanges kept for the rate reported on taking over: each two-step one with its Pdelay_Resp_Follow_Up's
+ * correctionField, fractional ns included; and they start over on an exchange that gives no rate (neighbour rate
+ * ratio not computed, a one-step responder) and when the neighbour is lost.
+ */
+static void test_takeover_feed(void) {
+    start();
+    sIngress = sPoints = sRestarts = sFullClears = 0;
+    exchange(1000, 1000, 0, 0);
+    exchange(1000, 1000, 0, 0);
+    CHECK(sIngress == 2 && sPoints == 2 && sRestarts == 0, "takeover: two exchanges kept (%u, %u, %u)", sIngress,
+          sPoints, sRestarts);
+
+    // a Pdelay_Resp_Follow_Up with a correctionField of -0.5 ns
+    unsigned before = sSentN;
+    ptp_gptp_pdelay_tick();
+    CHECK(sSentN == before + 1, "takeover: a request");
+    PtpHeader req;
+    ptp_extract_header(&req, sSent.data);
+    RawPtpMessage tx = sSent;
+    tx.ts = ts(2000, 0);
+    tx.pTxCb(&tx);
+    RawPtpMessage m;
+    peer_msg(&m, PTP_MT_PDelay_Resp, req.sequenceID, ts(6000, 0), 0, ts(2000, 1000));
+    rx(&m);
+    peer_msg(&m, PTP_MT_PDelay_Resp_Follow_Up, req.sequenceID, ts(6000, 1000), 0, zeroTs);
+    put_be(m.data + 8, (uint64_t)(int64_t)-32768, 8);
+    rx(&m);
+    CHECK(sPoints == 3 && sCf3Ns == -0.5 && PD.cf3 == -1, "takeover: correctionField -0.5 ns kept as %.4f ns", sCf3Ns);
+
+    S.gptp.computeNrr = false;
+    exchange(1000, 1000, 0, 0);
+    exchange(1000, 1000, 0, 0);
+    CHECK(sPoints == 3 && sRestarts == 1, "takeover: neighbour rate ratio not computed, the history starts over once");
+    S.gptp.computeNrr = true;
+    exchange(1000, 1000, 0, 0);
+    CHECK(sPoints == 4 && sRestarts == 2, "takeover: neighbour rate ratio computed again, the history starts over");
+
+    // a one-step response: the turnaround in its correctionField, no t3 in the neighbour's clock
+    before = sSentN;
+    ptp_gptp_pdelay_tick();
+    ptp_extract_header(&req, sSent.data);
+    tx = sSent;
+    tx.ts = ts(3000, 0);
+    tx.pTxCb(&tx);
+    peer_msg(&m, PTP_MT_PDelay_Resp, req.sequenceID, ts(7000, 0), 1000, ts(3000, 2000));
+    m.data[6] = 0x00;
+    rx(&m);
+    CHECK(!PD.inFlight && sPoints == 4 && sRestarts == 3, "takeover: a one-step responder, the history starts over");
+
+    // no answers: the neighbour is lost
+    unsigned restarts = sRestarts;
+    for (int k = 0; k < PTP_GPTP_ALLOWED_LOST_RESPONSES + 3; k++) {
+        ptp_gptp_pdelay_tick();
+    }
+    CHECK(!PD.isMeasuringDelay && sRestarts > restarts, "takeover: the neighbour lost, the history starts over");
+    CHECK(sFullClears == 0, "takeover: the Syncs followed are kept through all of it (%u full clears)", sFullClears);
+}
+
 int main(void) {
     test_raw_exchanges();
     test_median_of_signed_samples();
     test_judge();
+    test_response_deadline();
+    test_reset_stale_answer();
+    test_reset_gap();
+    test_run_start();
+    test_response_limit_of_the_request();
+    test_takeover_feed();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 

@@ -16,6 +16,7 @@
 #include "ptp_core.h"
 #include "ptp_defs.h"
 #include "task_ptp.h"
+#include "timeutils.h"
 
 ///\cond 0
 #define S (gPtpCoreState)
@@ -119,12 +120,78 @@ void ptp_gptp_init(void) {
 
 // ---- our time base as grandmaster ----
 
+static void tuning_record_start(int64_t atNs, double tuningPpb) {
+    PtpGptpTuningRecord *r = &S.gptp.tuningRec;
+
+    r->valid = true;
+    r->epoch++;
+    r->sinceNs = atNs;
+    r->tuningPpb = tuningPpb;
+    r->tunedNs = 0.0;
+    r->havePrevious = false;
+}
+
+/**
+ * What the tuning had added to our time at atNs, since the record started: from the present tuning, or for a time
+ * before it took effect from the one before. False for a time before both: the tuning then is not known.
+ */
+static bool tuning_record_at(const PtpGptpTuningRecord *r, int64_t atNs, double *pTunedNs) {
+    if (!r->valid) {
+        return false;
+    }
+
+    if (atNs >= r->sinceNs) {
+        double f = r->tuningPpb * 1e-9;
+        *pTunedNs = r->tunedNs + (double)(atNs - r->sinceNs) * f / (1.0 + f);
+        return true;
+    }
+
+    if (r->havePrevious && (atNs >= r->previousSinceNs)) {
+        double f = r->previousTuningPpb * 1e-9;
+        *pTunedNs = r->previousTunedNs + (double)(atNs - r->previousSinceNs) * f / (1.0 + f);
+        return true;
+    }
+
+    return false;
+}
+
+/// The tuning went from fromPpb to toPpb at our time atNs. One the record did not see before starts it anew.
+static void tuning_record_change(int64_t atNs, double fromPpb, double toPpb) {
+    PtpGptpTuningRecord *r = &S.gptp.tuningRec;
+    double tunedNs = 0.0;
+
+    if (!r->valid || (fromPpb != r->tuningPpb) || (atNs < r->sinceNs) || !tuning_record_at(r, atNs, &tunedNs)) {
+        tuning_record_start(atNs, toPpb);
+        return;
+    }
+
+    r->havePrevious = true;
+    r->previousSinceNs = r->sinceNs;
+    r->previousTuningPpb = r->tuningPpb;
+    r->previousTunedNs = r->tunedNs;
+
+    r->tunedNs = tunedNs;
+    r->sinceNs = atNs;
+    r->tuningPpb = toPpb;
+}
+
+static void takeover_rate_restart(void);
+
+/// Forget the Syncs followed (the Pdelay exchanges kept stay).
+static void sync_history_reset(void) {
+    S.gptp.syncHist.n = 0;
+    S.gptp.syncHist.next = 0;
+    S.gptp.syncRateN = 0;
+}
+
 void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb,
                           int64_t appliedNs, double previousTuningPpb) {
     PtpGptpSyncHistory *h = &S.gptp.syncHist;
 
+    tuning_record_change(appliedNs, previousTuningPpb, tuningPpb);
+
     if (appliedNs < localNs) {
-        ptp_gptp_sync_history_clear();
+        sync_history_reset();
         return;
     }
     if (h->n) {
@@ -132,7 +199,7 @@ void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb,
         // A step or a queued Sync from before the preceding adjustment cannot
         // be integrated with this one-transition-per-interval history.
         if (localNs <= prev->localNs || localNs < prev->appliedNs) {
-            ptp_gptp_sync_history_clear();
+            sync_history_reset();
         }
     }
     h->s[h->next] = (PtpGptpSyncSample){.localNs = localNs, .errorNs = errorNs, .tuningPpb = tuningPpb,
@@ -142,11 +209,23 @@ void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb,
     if (h->n < PTP_GPTP_SYNC_HISTORY) {
         h->n++;
     }
+    if (S.gptp.syncRateN < PTP_GPTP_SYNC_HISTORY) {
+        S.gptp.syncRateN++;
+    }
 }
 
 void ptp_gptp_sync_history_clear(void) {
-    S.gptp.syncHist.n = 0;
-    S.gptp.syncHist.next = 0;
+    sync_history_reset();
+
+    // our time jumped, or the role changed: the exchanges kept span no steady rate across it, nor does an exchange
+    // whose Pdelay_Resp came before
+    takeover_rate_restart();
+    S.gptp.pdelay.ingressValid = false;
+}
+
+void ptp_gptp_rate_history_cut(void) {
+    // the Syncs stay for lastGmPhaseChange; the rate reported on taking over counts from the next one
+    takeover_rate_restart();
 }
 
 #define PTP_GPTP_HISTORY_MIN_NS (1000000000LL) ///< the shortest span of Syncs that tells a rate: 1 s
@@ -167,11 +246,15 @@ void ptp_gptp_sync_history_clear(void) {
  * which costs less than the wander it avoids. A longer span averages the timestamps' jitter better but follows the
  * wander worse; 6 s keeps a 12 ns offset on 16 consecutive receive timestamps (2 s) under 3 ppb. This is only the
  * rate reported in scaledLastGmFreqChange: our clock keeps its tuning when it takes over, whatever this returns.
+ * That rate comes from the Pdelay exchanges (takeover_fit) when there are enough of them; this is the fallback.
+ * Only the latest `depth` Syncs of the history are taken: all of them for lastGmPhaseChange, those since the last cut
+ * of the rate history (S.gptp.syncRateN) for the rate.
  */
-static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
+static bool gm_rate_ppb(uint16_t depth, double *pPpb, int64_t *pLastErrorNs) {
     const PtpGptpSyncHistory *h = &S.gptp.syncHist;
+    uint16_t avail = MIN(depth, h->n);
 
-    if (h->n < 3) {
+    if (avail < 3) {
         return false;
     }
 
@@ -180,7 +263,7 @@ static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
 
     // the Syncs of the last PTP_GPTP_GM_RATE_SPAN_NS, the last one included
     uint16_t n = 1;
-    while ((n < h->n) &&
+    while ((n < avail) &&
            (tLast - h->s[(last + PTP_GPTP_SYNC_HISTORY - n) % PTP_GPTP_SYNC_HISTORY].localNs <= PTP_GPTP_GM_RATE_SPAN_NS)) {
         n++;
     }
@@ -229,6 +312,214 @@ static bool gm_rate_ppb(double *pPpb, int64_t *pLastErrorNs) {
     return true;
 }
 
+#define TAKEOVER_RING_LEN (PTP_GPTP_TAKEOVER_WINDOW + 1)
+#define TAKEOVER_MIN_POINTS (PTP_GPTP_NRR_WINDOW + 1) ///< exchanges the rate now is fitted through, at least
+#define TAKEOVER_MIN_GM_POINTS (3) ///< exchanges the rate kept as grandmaster is fitted through, at least
+#define TAKEOVER_MAX_DEVIATION (1e-3) ///< as the port's neighborRateRatio: further from 1 is a step, not a rate
+#define TAKEOVER_MAX_JUMP (1e-5) ///< two oscillators do not move 10 ppm against each other from one exchange to the next
+
+/// The Pdelay exchanges kept start over, and so do the Syncs that may tell the rate on taking over.
+static void takeover_rate_restart(void) {
+    PtpGptpPdelayState *pd = &S.gptp.pdelay;
+
+    pd->takeoverPtsN = 0;
+    pd->takeoverPtsHead = 0;
+    pd->takeoverGmPts = 0;
+    pd->takeoverHaveRatio = false;
+    S.gptp.syncRateN = 0;
+}
+
+void ptp_gptp_takeover_response_ingress(const TimestampI *pT4) {
+#ifdef PTP_HLT_INTERFACE
+    PtpGptpPdelayState *pd = &S.gptp.pdelay;
+    PtpGptpTuningRecord *r = &S.gptp.tuningRec;
+    int64_t t4 = nsI(pT4);
+
+    // a tuning the record did not see (fast compensation, a reset): it starts anew
+    if (!r->valid || (r->tuningPpb != (double)S.hwclock.tuning_ppb)) {
+        tuning_record_start(t4, S.hwclock.tuning_ppb);
+    }
+
+    pd->ingressValid = tuning_record_at(r, t4, &pd->ingressTunedNs);
+    pd->ingressEpoch = r->epoch;
+#else
+    (void)pT4;
+#endif
+}
+
+#ifdef PTP_HLT_INTERFACE
+/// The neighbour's time from a to b: their t3 apart, each corrected by its correctionField (11.2.19.3.3), ns.
+static double takeover_d3(const PtpGptpTakeoverPoint *a, const PtpGptpTakeoverPoint *b) {
+    TimestampI d3;
+    subTime(&d3, &b->t3, &a->t3);
+    return (double)nsI(&d3) + (b->cf3Ns - a->cf3Ns);
+}
+
+/// Our oscillator's time from a to b: their t4 apart, less what the tuning added to our time between them, ns.
+static double takeover_osc(const PtpGptpTakeoverPoint *a, const PtpGptpTakeoverPoint *b) {
+    TimestampI d4;
+    subTime(&d4, &b->t4, &a->t4);
+    return (double)nsI(&d4) - (b->tunedNs - a->tunedNs);
+}
+
+/**
+ * The neighbour's rate over ours, less 1, in ppb, through the last n exchanges kept, at least min of them: the
+ * least-squares slope of t3, corrected as 11.2.19.3.3 does, over our time, the neighborRateRatio (IEEE 802.1AS-2020
+ * 10.2.5.7) over more exchanges than 11.2.19 takes. Our t4 is stamped on the clock the servo tunes (the PHC as it
+ * runs, or in software-timestamp mode the virtual clock, both with the tuning applied). With tuned, our time is t4
+ * as stamped: the rate against our time base as it ran, its tuning included (equal whole-ns intervals give exactly
+ * 0). Otherwise what the tuning had added to each t4 is taken out of it: the rate against our untuned oscillator.
+ */
+static bool takeover_fit(uint8_t n, uint8_t min, bool tuned, double *pNrrPpb) {
+    const PtpGptpPdelayState *pd = &S.gptp.pdelay;
+
+    if ((n < min) || (n > pd->takeoverPtsN)) {
+        return false;
+    }
+
+    uint8_t first = (pd->takeoverPtsHead + TAKEOVER_RING_LEN - n) % TAKEOVER_RING_LEN;
+    const PtpGptpTakeoverPoint *p0 = &pd->takeoverPts[first];
+    double sumX[3] = {0.0};  // sumX[i]: the sum of xSec^i over the exchanges
+    double sumXY[2] = {0.0}; // sumXY[i]: the sum of xSec^i x yNs over the exchanges
+
+    for (uint8_t k = 0; k < n; k++) {
+        const PtpGptpTakeoverPoint *p = &pd->takeoverPts[(first + k) % TAKEOVER_RING_LEN];
+        TimestampI d4;
+        subTime(&d4, &p->t4, &p0->t4);
+        double oscNs = tuned ? (double)nsI(&d4) : takeover_osc(p0, p); // our time since the first, ns
+        double xSec = oscNs * 1e-9;
+        double yNs = takeover_d3(p0, p) - oscNs; // the neighbour's time less ours, ns
+
+        sumX[0] += 1.0;
+        sumX[1] += xSec;
+        sumX[2] += xSec * xSec;
+        sumXY[0] += yNs;
+        sumXY[1] += xSec * yNs;
+    }
+
+    double det = sumX[0] * sumX[2] - sumX[1] * sumX[1];
+
+    if (det <= 0.0) {
+        return false;
+    }
+
+    *pNrrPpb = (sumX[0] * sumXY[1] - sumX[1] * sumXY[0]) / det; // yNs over xSec: ns/s, that is ppb
+
+    return true;
+}
+#endif
+
+void ptp_gptp_takeover_rate_point(const TimestampI *pT3, double cf3Ns, const TimestampI *pT4) {
+#ifdef PTP_HLT_INTERFACE
+    PtpGptpPdelayState *pd = &S.gptp.pdelay;
+    bool asGm = (S.gptp.bmca.gmIdentity == S.hwoptions.clockIdentity);
+
+    // what the tuning had added to our time at t4 is not known, or counts from a record started over since
+    if (!pd->ingressValid || (pd->ingressEpoch != S.gptp.tuningRec.epoch)) {
+        return;
+    }
+
+    pd->ingressValid = false;
+
+    PtpGptpTakeoverPoint point = {.t3 = *pT3, .cf3Ns = cf3Ns, .t4 = *pT4, .tunedNs = pd->ingressTunedNs};
+
+    // another neighbour: neither the exchanges kept nor the Syncs, corrected by the link delay to the one before,
+    // tell the rate on taking over across it
+    if ((pd->takeoverPtsN > 0) && ((pd->takeoverPeer != pd->responder) || (pd->takeoverPeerPort != pd->responderPort))) {
+        ptp_gptp_rate_history_cut();
+    }
+
+    if (pd->takeoverPtsN > 0) {
+        const PtpGptpTakeoverPoint *prev = &pd->takeoverPts[(pd->takeoverPtsHead + TAKEOVER_RING_LEN - 1) %
+                                                             TAKEOVER_RING_LEN];
+        double oscNs = takeover_osc(prev, &point);
+        double ratio = (oscNs > 0.0) ? takeover_d3(prev, &point) / oscNs : 0.0;
+
+        // another tuning record, or a clock stepped on either side: the ring starts over from this exchange. A step
+        // shows as a rate over 1000 ppm, or as a jump of over 10 ppm from the rate between the two exchanges before
+        // (a 10 us step at the usual 1 s interval).
+        if ((pd->takeoverEpoch != pd->ingressEpoch) || (oscNs <= 0.0) ||
+            (fabs(ratio - 1.0) > TAKEOVER_MAX_DEVIATION) ||
+            (pd->takeoverHaveRatio && (fabs(ratio - pd->takeoverRatio) > TAKEOVER_MAX_JUMP))) {
+            takeover_rate_restart();
+        } else {
+            pd->takeoverRatio = ratio;
+            pd->takeoverHaveRatio = true;
+        }
+    }
+
+    pd->takeoverEpoch = pd->ingressEpoch;
+    pd->takeoverPeer = pd->responder;
+    pd->takeoverPeerPort = pd->responderPort;
+    pd->takeoverPts[pd->takeoverPtsHead] = point;
+    pd->takeoverPtsHead = (pd->takeoverPtsHead + 1) % TAKEOVER_RING_LEN;
+
+    if (pd->takeoverPtsN < TAKEOVER_RING_LEN) {
+        pd->takeoverPtsN++;
+    }
+
+    pd->takeoverGmPts = asGm ? (uint8_t)MIN(pd->takeoverGmPts + 1, TAKEOVER_RING_LEN) : 0;
+
+    // while we are grandmaster: our time base's rate against this neighbour, through the exchanges taken in this
+    // period as grandmaster only (as few as a peer takes it from), kept as it is when the period ends
+    double nrrPpb = 0.0;
+
+    if (asGm && takeover_fit(MIN(pd->takeoverGmPts, pd->takeoverPtsN), TAKEOVER_MIN_GM_POINTS, true, &nrrPpb)) {
+        PtpGptpGmRate *kept = &S.gptp.gmRate;
+
+        kept->valid = true;
+        kept->peer = pd->responder;
+        kept->peerPort = pd->responderPort;
+        kept->timeBaseEpoch = S.gptp.timeBaseEpoch;
+        kept->gmPeriod = S.gptp.gmPeriod;
+        kept->nrrPpb = nrrPpb;
+        kept->tuningPpb = S.hwclock.tuning_ppb;
+        kept->exchanges = MIN(pd->takeoverGmPts, pd->takeoverPtsN);
+    }
+#else
+    (void)pT3;
+    (void)cf3Ns;
+    (void)pT4;
+#endif
+}
+
+void ptp_gptp_source_rate(const PtpGptpFollowUpInfo *pInfo, uint64_t sender, uint16_t senderPort,
+                          uint32_t syncGmChanges) {
+    PtpGptpSourceRate *r = &S.gptp.sourceRate;
+
+    r->valid = true;
+    r->cumulativeScaledRateOffset = pInfo->cumulativeScaledRateOffset;
+    r->gmIdentity = S.gptp.bmca.gmIdentity;
+    r->gmChanges = syncGmChanges;
+    r->sender = sender;
+    r->senderPort = senderPort;
+}
+
+#ifdef PTP_HLT_INTERFACE
+/**
+ * The grandmaster's rate over the clock of the neighbour peer (port peerPort), less 1: cumulativeScaledRateOffset /
+ * 2^41 from a Follow_Up of the grandmaster we follow, sent by that neighbour and matched to a Sync that came after
+ * that grandmaster became ours (IEEE 802.1AS-2020 11.4.4.3.6), or 0 when the neighbour is the grandmaster. False when
+ * neither holds: no rate from the Pdelay exchanges then.
+ */
+static bool gm_over_neighbour(uint64_t peer, uint16_t peerPort, double *pOffset) {
+    const PtpGptpSourceRate *r = &S.gptp.sourceRate;
+
+    if (r->valid && (r->gmIdentity == S.gptp.bmca.gmIdentity) && (r->gmChanges == S.gptp.bmca.gmChanges) &&
+        (r->sender == peer) && (r->senderPort == peerPort)) {
+        *pOffset = (double)r->cumulativeScaledRateOffset / TWO_POW_41;
+        return true;
+    }
+
+    if ((peer != 0) && (peer == S.gptp.bmca.gmIdentity)) {
+        *pOffset = 0.0;
+        return true;
+    }
+
+    return false;
+}
+#endif
+
 void ptp_gptp_new_time_base(void) {
     PtpGptpFollowUpInfo *own = &S.gptp.ownInfo;
 
@@ -236,19 +527,79 @@ void ptp_gptp_new_time_base(void) {
     own->scaledLastGmFreqChange = 0;
     memset(own->lastGmPhaseChange, 0, sizeof(own->lastGmPhaseChange));
 
-    double gmPpb = 0.0;
+    double nowPpb = 0.0;
     int64_t phaseNs = 0;
+    const char *from = "nothing";
+    const char *nowFrom = NULL;
 
 #ifdef PTP_HLT_INTERFACE
-    if (gm_rate_ppb(&gmPpb, &phaseNs)) {
-        // our clock keeps the tuning it has; against the grandmaster we followed that is this fractional offset
-        double change = (S.hwclock.tuning_ppb - gmPpb) * 1e-9;
+    const PtpGptpPdelayState *pd = &S.gptp.pdelay;
+    const PtpGptpGmRate *kept = &S.gptp.gmRate;
+    double gmPpb = 0.0;
+    double phasePpb = 0.0;
+    int64_t lastErrorNs = 0;
+    double nrrPpb = 0.0;
+    double via = 0.0;                    // the grandmaster's rate over the neighbour's, less 1
+    double ourPpb = S.gptp.ownTuningPpb; // our time base's rate over the clock gm is against, less 1, ppb
+    double gm = 0.0;                     // the grandmaster's rate over that clock, less 1
+    bool synced = gm_rate_ppb(S.gptp.syncHist.n, &phasePpb, &phaseNs); // all the Syncs followed: the phase
+    bool syncRate = gm_rate_ppb(S.gptp.syncRateN, &gmPpb, &lastErrorNs); // those since the last cut: a rate
+    bool pdelayRate = S.gptp.computeNrr && !S.gptp.pdelayStopped && !pd->ceased; // the exchanges may tell rates
+    bool currentFit = pdelayRate && takeover_fit(pd->takeoverPtsN, TAKEOVER_MIN_POINTS, false, &nrrPpb) &&
+                      (pd->takeoverPeer == pd->responder) && (pd->takeoverPeerPort == pd->responderPort) &&
+                      gm_over_neighbour(pd->takeoverPeer, pd->takeoverPeerPort, &via);
+    double gmNow = via + nrrPpb * 1e-9 + via * nrrPpb * 1e-9; // over our untuned oscillator, now
+    bool measured = false;
+
+    if (pdelayRate && kept->valid && (kept->timeBaseEpoch == S.gptp.timeBaseEpoch) &&
+        (kept->gmPeriod == S.gptp.gmPeriod) && (kept->peer == pd->responder) && (kept->peerPort == pd->responderPort) &&
+        gm_over_neighbour(kept->peer, kept->peerPort, &via)) {
+        // as a peer measured it from our Pdelay responses while we were grandmaster, against the same neighbour:
+        // the grandmaster's rate over our time as it ran then, its tuning included
+        gm = via + kept->nrrPpb * 1e-9 + via * kept->nrrPpb * 1e-9;
+        ourPpb = 0.0;
+        measured = true;
+        from = "Pdelay as grandmaster";
+    } else if (currentFit) {
+        // not measured in our latest period as grandmaster: our oscillator's rate now, at the tuning we last had as
+        // grandmaster
+        gm = gmNow;
+        measured = true;
+        from = "Pdelay";
+    } else if (syncRate) {
+        gm = gmPpb * 1e-9; // without the Pdelay exchanges for it: the rate of the Syncs followed
+        measured = true;
+        from = "Sync";
+    }
+
+    if (measured) {
+        // lastGmFreqChange: the fractional frequency offset of the new grandmaster's clock, ours, against the previous
+        // grandmaster's, at the time we became grandmaster, positive when ours runs faster; scaledLastGmFreqChange
+        // is it x 2^41, truncated to the next smaller integer (IEEE 802.1AS-2020 10.2.2.1.11, 11.4.4.3.9). As
+        // grandmaster it is clockSourceFreqOffset (10.2.9.2.1 l), 10.2.4.6), which computeClockSourceFreqOffset
+        // estimates from successive masterTime and syncReceiptTime values, any scheme being acceptable that meets
+        // the performance requirements of B.2.4 (10.2.10.2.1). Which time base of ours that compares is not mandated;
+        // ours is a product choice: the ClockMaster's time, which the ClockSource and the LocalClock give and
+        // following does not tune (10.2.11.2.2, 10.2.4.21), is taken to run at the rate our time ran at in our
+        // latest period as grandmaster, as a peer measured it then from our Pdelay_Resp and Pdelay_Resp_Follow_Up.
+        // This is not the step our clock makes at the takeover: it keeps the tuning it followed with, so that its
+        // time runs on as smoothly as it did.
+        double change = (ourPpb * 1e-9 - gm) / (1.0 + gm); // (1 + ourPpb) / (1 + gm) - 1, exactly 0 at equal rates
         double scaled = change * TWO_POW_41;
 
         own->scaledLastGmFreqChange = (int32_t)((scaled > 2147483647.0)    ? 2147483647.0
                                                 : (scaled < -2147483648.0) ? -2147483648.0
                                                                            : floor(scaled));
+    }
 
+    // our clock as it runs on, against the grandmaster's now (logged only): from the rates measured now
+    if (currentFit || syncRate) {
+        double g = currentFit ? gmNow : gmPpb * 1e-9;
+        nowPpb = ((double)S.hwclock.tuning_ppb * 1e-9 - g) / (1.0 + g) * 1e9;
+        nowFrom = currentFit ? "Pdelay" : "Sync";
+    }
+
+    if (synced) {
         // lastGmPhaseChange, ScaledNs (96 bits, ns x 2^16, two's complement), big-endian: our time minus the
         // grandmaster's at its last Sync
         memset(own->lastGmPhaseChange, (phaseNs < 0) ? 0xFF : 0, 2);
@@ -257,13 +608,29 @@ void ptp_gptp_new_time_base(void) {
         }
         memset(own->lastGmPhaseChange + 10, 0, 2);
     }
+
 #endif
 
+    // a new period as grandmaster starts: the rate kept was the one before, used once
+    ptp_gptp_gm_period_start();
+
     CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-    CLILOG(S.logging.info, "time base %u as grandmaster: scaledLastGmFreqChange %" PRId32 ", phase %" PRId64 " ns\n",
-           (unsigned)own->gmTimeBaseIndicator, own->scaledLastGmFreqChange, phaseNs);
+    if (nowFrom != NULL) {
+        CLILOG(S.logging.info, "time base %u as grandmaster: scaledLastGmFreqChange %" PRId32 " (rate from %s), "
+               "our clock now %+.1f ppb from the grandmaster's (from %s), phase %" PRId64 " ns\n",
+               (unsigned)own->gmTimeBaseIndicator, own->scaledLastGmFreqChange, from, nowPpb, nowFrom, phaseNs);
+    } else {
+        CLILOG(S.logging.info, "time base %u as grandmaster: scaledLastGmFreqChange %" PRId32 " (rate from %s), "
+               "our clock now not measured, phase %" PRId64 " ns\n",
+               (unsigned)own->gmTimeBaseIndicator, own->scaledLastGmFreqChange, from, phaseNs);
+    }
 
     ptp_gptp_sync_history_clear();
+}
+
+void ptp_gptp_gm_period_start(void) {
+    S.gptp.gmRate.valid = false;
+    S.gptp.gmPeriod++;
 }
 
 void ptp_gptp_reset(void) {
@@ -288,6 +655,13 @@ void ptp_gptp_reset(void) {
     memset(&S.gptp.fuInfo, 0, sizeof(S.gptp.fuInfo));
     S.gptp.rateRatio = 1.0;
 
+    // the clock's tuning was reset with the slave: our time base starts over on our oscillator, and no rate
+    // measured or received before holds for it
+    S.gptp.ownTuningPpb = 0.0;
+    S.gptp.tuningRec.valid = false;
+    S.gptp.timeBaseEpoch++;
+    S.gptp.sourceRate.valid = false;
+
     ptp_gptp_pdelay_reset();
     ptp_gptp_bmca_reset();
 
@@ -304,6 +678,13 @@ void ptp_gptp_tick(void) {
     if (S.gptp.enabled) {
         ptp_gptp_pdelay_tick();
         ptp_gptp_bmca_tick();
+
+#ifdef PTP_HLT_INTERFACE
+        // while we are grandmaster our clock's tuning stays as it is: it is our time base's rate
+        if (S.gptp.bmca.gmIdentity == S.hwoptions.clockIdentity) {
+            S.gptp.ownTuningPpb = S.hwclock.tuning_ppb;
+        }
+#endif
     }
 
     ptp_gptp_publish_status();

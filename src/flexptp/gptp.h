@@ -160,6 +160,15 @@ void ptp_gptp_publish_status(void);
 void ptp_gptp_pdelay_reset(void);
 
 /**
+ * Set where the Pdelay_Req sequenceId of this run starts, once, as the stack
+ * starts: from a value that differs from run to run, so that an answer to a
+ * request of the run before names none of this run's.
+ *
+ * @param entropy any value that is not the same at every start
+ */
+void ptp_gptp_pdelay_seed(uint32_t entropy);
+
+/**
  * Advance the peer delay mechanism by one tick: send a Pdelay_Req when due,
  * and count the one before as lost if it was not answered.
  */
@@ -334,16 +343,52 @@ void ptp_gptp_sync_sample(int64_t localNs, int64_t errorNs, double tuningPpb,
                           int64_t appliedNs, double previousTuningPpb);
 
 /**
- * Forget the Syncs followed: the clock was stepped or its servo reset, so they no longer tell its rate.
+ * Forget the Syncs followed, the Pdelay exchanges kept for the rate reported on taking over and the Pdelay_Resp
+ * received: the clock was stepped or its servo reset, or the port took or left the slave role, so they no longer tell
+ * a rate, nor the phase.
  */
 void ptp_gptp_sync_history_clear(void);
 
 /**
+ * The rate reported on taking over counts from here: the Pdelay exchanges kept start over, and so do the Syncs it may
+ * be fitted through, as the link delay changed its source (another neighbour, the neighbour lost or ceased, a switch to
+ * or from exchanges that give no rate). The Syncs followed stay for lastGmPhaseChange.
+ */
+void ptp_gptp_rate_history_cut(void);
+
+/**
+ * The Pdelay_Resp of the open exchange came, received at t4 on our clock: what our clock's tuning had added to our
+ * time at t4 is taken now, before a later tuning replaces the one t4 was stamped at.
+ */
+void ptp_gptp_takeover_response_ingress(const TimestampI *pT4);
+
+/**
+ * A Pdelay exchange completed with a t3 in the neighbour's clock (cf3Ns: its Pdelay_Resp_Follow_Up's correctionField,
+ * fractional ns included): kept for the frequency change we report on taking over as grandmaster.
+ */
+void ptp_gptp_takeover_rate_point(const TimestampI *pT3, double cf3Ns, const TimestampI *pT4);
+
+/**
  * Our time base as grandmaster changes: we followed another grandmaster and now provide the time ourselves. A new
- * gmTimeBaseIndicator, and the phase and frequency of our time against the grandmaster's we followed as
- * lastGmPhaseChange and scaledLastGmFreqChange (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 10.2.2.1.8-10.2.2.1.10).
+ * gmTimeBaseIndicator, our time against the grandmaster's we followed as lastGmPhaseChange, and as
+ * scaledLastGmFreqChange the frequency of our time base, as it ran while we were last grandmaster, against that
+ * grandmaster's (IEEE 802.1AS-2020 10.2.2.1.11, 11.4.4.3.9; 802.1AS-2011 10.2.8.2.1 j)-l)).
  */
 void ptp_gptp_new_time_base(void);
+
+/**
+ * We become grandmaster without a time base followed before: a new period as grandmaster starts, and the rate kept
+ * from the one before is no longer ours to report.
+ */
+void ptp_gptp_gm_period_start(void);
+
+/**
+ * A Follow_Up matched to its Sync from the port we follow, with an information TLV: the grandmaster's rate against
+ * that port's clock it carries is kept for the frequency change we report on taking over, with syncGmChanges, the
+ * count of grandmaster changes when that Sync came, so that it serves only the grandmaster it came under.
+ */
+void ptp_gptp_source_rate(const PtpGptpFollowUpInfo *pInfo, uint64_t sender, uint16_t senderPort,
+                          uint32_t syncGmChanges);
 
 /**
  * Write the Follow_Up information TLV (32 bytes).

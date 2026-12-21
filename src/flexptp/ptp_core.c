@@ -101,6 +101,13 @@ void ptp_init(void) {
 
     // ---------------------
 
+    // The Pdelay_Req sequenceId of this run starts from a value that differs from run to run (the MDPdelayReq state
+    // machine of IEEE 802.1AS-2020 11.2.19 starts from a random one; the clause number of that state is not verified
+    // here). rand() alone repeats at every start, seeded as it is with the clockIdentity; the clock's time does not.
+    TimestampU now = {0, 0};
+    ptp_time(&now);
+    ptp_gptp_pdelay_seed((uint32_t)rand() ^ now.nanosec ^ (uint32_t)now.sec);
+
     ptp_reset(); // reset all PTP systems
 
     // dispatch INIT_DONE event

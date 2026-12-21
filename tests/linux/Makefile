@@ -47,7 +47,7 @@ $(O)/test_lock_gm_change: test_lock_gm_change.c $(TOP)/src/flexptp/stats.c $(wil
 	@mkdir -p $(O)
 	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -ffunction-sections -fdata-sections \
 		-o $@ test_lock_gm_change.c $(TOP)/src/flexptp/stats.c \
-		$(TOP)/src/flexptp/format_utils.c -Wl,--gc-sections -lm
+		$(TOP)/src/flexptp/format_utils.c $(TOP)/src/flexptp/timeutils.c -Wl,--gc-sections -lm
 
 $(O)/test_lock_phase: test_lock_phase.c $(TOP)/src/flexptp/stats.c $(TOP)/linux/flexptpd_print.c
 	@mkdir -p $(O)
