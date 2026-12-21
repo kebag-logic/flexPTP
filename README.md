@@ -28,9 +28,21 @@ Other profiles retain upstream behavior. The 802.1AS layer requires majorSdoId 1
   exchange completes whatever order its timestamps arrive in.
   - neighborRateRatio over a window of exchanges.
   - A median-filtered neighborPropDelay.
-  - asCapable: a delay within `neighborPropDelayThresh`, at most
-    `allowedLostResponses` unanswered, one responder, not ourselves, and a
-    measured rate ratio.
+  - asCapable: a delay within `neighborPropDelayThresh` and not below
+    `neighborPropDelayFloor`, at most `allowedLostResponses` unanswered, one
+    responder, not ourselves, and a measured rate ratio.
+  - The floor, `ptp gptp nbfloor NS`, -150 ns by default. A negative link
+    delay is a timestamp error, not a cable: Milan v1.2 4.2.6.2.7 asks that
+    one down to -80 ns not clear asCapable, and the floor keeps that with a
+    margin. Further below, the delay is not one to synchronize by.
+
+    The floor judges the median of the last 7 exchanges, as the threshold
+    does, so one exchange across a clock step does not drop the port. From a
+    full history the 4th exchange below the floor clears asCapable, and the
+    4th back at or above it restores it. The exchanges below it are answered
+    and measured as any other. The delay stays signed in the slave's
+    correction and in the status block; `ptp gptp status` counts the exchanges
+    below the floor, and the log has one line each time the median crosses it.
 - **The BMCA of a one-port end station** (clause 10): the 802.1AS priority
   vector.
   - As grandmaster, a clock of unknown quality: clockAccuracy 0xFE and
@@ -83,8 +95,8 @@ The unqualified pair applies at other speeds.
 **Tests:**
 
 - `make -C tests/linux check`: the transmit timestamp matcher, a negative
-  measured link delay (-80, -1 and 0 ns) through the peer delay path, and two
-  daemons over veth through a link drop.
+  measured link delay (-80, -1 and 0 ns) through the peer delay path, the
+  link delay floor, and two daemons over veth through a link drop.
 - `tests/conformance/run.sh`: the conformance suite. A Python tester plays
   grandmaster, peer, misbehaving peer and reverse-sync receiver against
   `flexptpd` in a network namespace, check by check. See

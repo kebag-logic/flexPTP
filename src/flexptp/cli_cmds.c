@@ -5,6 +5,7 @@
 #include <inttypes.h>
 
 #include "clock_utils.h"
+#include "gptp.h"
 #include "gptp_settings.h"
 #include "gptp_status.h"
 #include "logging.h"
@@ -396,6 +397,8 @@ static CMD_FUNCTION(CB_gptp) {
     if (argc >= 2) {
         if (!strcmp(ppArgs[0], "nbthresh")) {
             ptp_gptp_set_neighbor_prop_delay_thresh(atoll(ppArgs[1]));
+        } else if (!strcmp(ppArgs[0], "nbfloor")) {
+            ptp_gptp_set_neighbor_prop_delay_floor(atoll(ppArgs[1]));
         } else if (!strcmp(ppArgs[0], "lostresp")) {
             ptp_gptp_set_allowed_lost_responses(atoi(ppArgs[1]));
         } else if (!strcmp(ppArgs[0], "gmcapable")) {
@@ -426,8 +429,9 @@ static CMD_FUNCTION(CB_gptp) {
             return -1;
         }
 
-        MSG("> neighborPropDelayThresh %" __PRI64_PREFIX "d ns, allowedLostResponses %u, gmCapable %s, minorVersionPTP %u, pathRetain %s, cease %u s, pdelay2011 %s\n",
+        MSG("> neighborPropDelayThresh %" __PRI64_PREFIX "d ns, floor %" __PRI64_PREFIX "d ns, allowedLostResponses %u, gmCapable %s, minorVersionPTP %u, pathRetain %s, cease %u s, pdelay2011 %s\n",
             ptp_gptp_get_neighbor_prop_delay_thresh(),
+            ptp_gptp_get_neighbor_prop_delay_floor(),
             (unsigned)ptp_gptp_get_allowed_lost_responses(),
             ptp_gptp_get_gm_capable() ? "on" : "off",
             (unsigned)ptp_gptp_get_minor_version(),
@@ -458,9 +462,10 @@ static CMD_FUNCTION(CB_gptp) {
         st.timeError_ns, st.tuning_ppb, st.gmTimeBaseIndicator);
     MSG("intervals      sync %d, pdelay %d, announce %d\n",
         st.logSyncInterval, st.logPdelayInterval, st.logAnnounceInterval);
-    MSG("counters       sync %u (timeouts %u), announce %u (timeouts %u), pdelay lost %u multiple %u, signaling %u, txts lost %u\n",
+    MSG("counters       sync %u (timeouts %u), announce %u (timeouts %u), pdelay lost %u multiple %u below floor %u, signaling %u, txts lost %u\n",
         (unsigned)st.syncRx, (unsigned)st.syncTimeouts, (unsigned)st.announceRx, (unsigned)st.announceTimeouts,
-        (unsigned)st.pdelayLost, (unsigned)st.pdelayMultiple, (unsigned)st.signalingRx, (unsigned)st.txTimestampsLost);
+        (unsigned)st.pdelayLost, (unsigned)st.pdelayMultiple, (unsigned)ptp_gptp_pdelay_below_floor_total(),
+        (unsigned)st.signalingRx, (unsigned)st.txTimestampsLost);
     MSG("reverse sync   %s, domain %u, every %u us, sent %u\n",
         st.rsyncEnabled ? "on" : "off", st.rsyncDomain, (unsigned)st.rsyncInterval_us, (unsigned)st.rsyncSent);
 
@@ -559,7 +564,7 @@ void ptp_register_cli_commands() {
     sCmds[CMD_LOGPERIOD] = CLI_REG_CMD("ptp period <delreq|sync|ann> [<lp>|matched]\t\t\tPrint or set log. periods", 2, 0, CB_logPeriod);
     sCmds[CMD_COARSE_THRESHOLD] = CLI_REG_CMD("ptp coarse [threshold]\t\t\tPrint or set coarse correction threshold", 2, 0, CB_coarseThreshold);
     sCmds[CMD_PRIORITY] = CLI_REG_CMD("ptp priority [<p1> <p2>]\t\t\tPrint or set clock priority fields", 2, 0, CB_priority);
-    sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}|pathretain {on|off}|cease <s>|pdelay2011 {on|off}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
+    sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|nbfloor <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}|pathretain {on|off}|cease <s>|pdelay2011 {on|off}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
     sCmds[CMD_RSYNC] = CLI_REG_CMD("ptp rsync [on|off|domain <n>|rate <pct>|interval <ms>]\t\t\tReverse sync: the recovered clock sent back to a tester", 2, 0, CB_rsync);
     sCmds[CMD_N] = -1;
 #endif // CLI_REG_CMD

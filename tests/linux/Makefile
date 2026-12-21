@@ -85,3 +85,19 @@ $(BUILD)/flexptpd:
 	cmake --build $(BUILD)
 
 .PHONY: all check unit netns
+
+# the link delay floor, which unit runs too: the peer delay path, and the settings of the floor and the latencies
+unit: floor-units
+
+floor-units: $(O)/test_pdelay_floor
+	$(O)/test_pdelay_floor
+
+.PHONY: floor-units
+
+FLOOR_UNITS := $(PDELAY_UNITS) $(addprefix $(TOP)/src/flexptp/,gptp_settings.c settings_interface.c)
+
+$(O)/test_pdelay_floor: test_pdelay_floor.c $(FLOOR_UNITS)
+	@mkdir -p $(O)/floor
+	cd $(O)/floor && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(FLOOR_UNITS)
+	$(CC) $(PDELAY_FLAGS) -Wall -Wextra -o $@ test_pdelay_floor.c \
+		$(addprefix $(O)/floor/,$(notdir $(FLOOR_UNITS:.c=.o))) -Wl,--gc-sections -lm -lpthread

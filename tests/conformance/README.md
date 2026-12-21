@@ -45,7 +45,7 @@ Against the test double, a check in its `UNMODELLED` table is expected to fail: 
 | G2.1 | Pdelay_Req interval in LISTENING, MASTER, SLAVE | 1 s +/-10 % |
 | G2.2a | neighborRateRatio = (1 + responder rate) / (1 + DUT drift), 50 ppm / 20 ppm | 1 ppm |
 | G2.2b | meanLinkDelay in 0..100 us, and the tester's own measurement | within 50 us |
-| G2.3a-d | asCapable drops: link delay above the threshold; the 10th lost response (not the 9th); two responders; the DUT's own identity; and comes back | drop within 4 s (2.5 s after the 10th loss), back within 6 s |
+| G2.3a-e | asCapable drops: link delay above the threshold; the 10th lost response (not the 9th); two responders; the DUT's own identity; link delay below the floor (about -200 us, published signed meanwhile); and comes back | drop within 4 s (2.5 s after the 10th loss, 5 s below the floor: the median's 4th exchange), back within 6 s |
 | G2.4a/b | the DUT's Pdelay_Resp: turnaround; majorSdoId 1, two-step, logMessageInterval 0x7F, requestingPortIdentity, sequenceId, domain 0, controlField 5, t3 >= t2 | 10 ms |
 | G2.5a/b | `ptp latency`: ingress 40 us, then egress 40 us, against the same DUT without: meanLinkDelay 20 us less, and as a slave its clock 20 us ahead, then behind (IEEE 802.1AS-2011 8.4.3) | 5 us |
 | G2.5c-e | `ptp latency INGRESS EGRESS MBPS`: ingress 40 us at the link's own speed, as G2.5a; at another speed, and 0 at the link's own over 40 us at any: as without (IEEE 802.1AS-2011 8.4.3) | 5 us |
@@ -80,5 +80,7 @@ Against the test double, a check in its `UNMODELLED` table is expected to fail: 
 | G5.3 | the grandmaster stops: reverse sync goes on | >= 80 % of the expected count |
 
 On veth with software timestamps the link delay measures 1-3 us, above 802.1AS's 800 ns, so every check runs with `ptp gptp nbthresh 100000`.
+
+The latency checks (G2.5) move it about 20 us below zero, under the link delay floor of -150 ns, so their DUTs also run with `ptp gptp nbfloor -40000`.
 
 `ptp rsync rate PCT` is taken as PCT of the incoming Sync *interval* (`RSYNC_RATE_IS_INTERVAL_PCT` in `checks.py`).

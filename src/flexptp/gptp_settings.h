@@ -32,6 +32,26 @@ void ptp_gptp_set_neighbor_prop_delay_thresh(int64_t ns);
 int64_t ptp_gptp_get_neighbor_prop_delay_thresh(void);
 
 /**
+ * Set the lowest link delay that keeps asCapable: the filtered meanLinkDelay
+ * (the median of the latest exchanges) must be at least this, as it must be at
+ * most neighborPropDelayThresh. The value used and published stays signed.
+ *
+ * A link delay below zero is a timestamp error, not a cable. Milan v1.2
+ * 4.2.6.2.7 asks that one down to -80 ns not clear asCapable; a value far
+ * below that is not a measurement to synchronize by. The default,
+ * PTP_GPTP_NEIGHBOR_PROP_DELAY_FLOOR_NS (-150 ns), keeps that tolerance with
+ * a margin.
+ *
+ * @param ns floor in nanoseconds (signed)
+ */
+void ptp_gptp_set_neighbor_prop_delay_floor(int64_t ns);
+
+/**
+ * @return the link delay floor in nanoseconds
+ */
+int64_t ptp_gptp_get_neighbor_prop_delay_floor(void);
+
+/**
  * Set allowedLostResponses: consecutive unanswered Pdelay_Req tolerated
  * before asCapable drops.
  *

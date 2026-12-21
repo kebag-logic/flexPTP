@@ -78,12 +78,43 @@ static void pdelay_set_as_capable(bool asCapable) {
 }
 
 /**
+ * Whether the filtered link delay is below the floor (gptp_settings.h), with
+ * one log line each time that changes. Without a measurement it stays as it
+ * was: the next exchanges are judged from scratch.
+ */
+static bool pdelay_below_floor(void) {
+    if (!PD.delayValid) {
+        return PD.belowFloor;
+    }
+
+    bool below = (PD.meanLinkDelay < S.gptp.neighborPropDelayFloor_ns);
+
+    if (below != PD.belowFloor) {
+        PD.belowFloor = below;
+
+        CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+        CLILOG(S.logging.info, "link delay %d ns %s the floor of %d ns\n",
+               (int32_t)PD.meanLinkDelay,
+               below ? "below" : "back at or above",
+               (int32_t)S.gptp.neighborPropDelayFloor_ns);
+    }
+
+    return below;
+}
+
+/**
  * asCapable (IEEE 802.1AS-2020 11.2.2): a measured link delay within the
- * threshold, the neighbour answering, one responder, not ourselves, and a
- * measured neighborRateRatio. The last one means a neighbour that was lost
- * takes two exchanges to be trusted again, not one.
+ * threshold and not below the floor, the neighbour answering, one responder,
+ * not ourselves, and a measured neighborRateRatio. The last one means a
+ * neighbour that was lost takes two exchanges to be trusted again, not one.
+ *
+ * The floor judges the median of the latest exchanges, as the threshold does,
+ * and nothing else: an exchange below it is still answered and measured, so
+ * a link back above it restores asCapable through the same median.
  */
 void ptp_gptp_pdelay_judge(void) {
+    bool belowFloor = pdelay_below_floor();
+
     bool ok = PD.delayValid &&
               PD.isMeasuringDelay &&
               (PD.nrrValid || !S.gptp.computeNrr) &&
@@ -91,6 +122,7 @@ void ptp_gptp_pdelay_judge(void) {
               !PD.ceased &&
               !PD.selfResponder &&
               (PD.meanLinkDelay <= S.gptp.neighborPropDelayThresh_ns) &&
+              !belowFloor &&
               ((uint32_t)PD.lostResponses <= (uint32_t)S.gptp.allowedLostResponses + pdelay_2011());
 
     pdelay_set_as_capable(ok);
@@ -192,6 +224,10 @@ static void pdelay_update_delay(void) {
     PD.meanLinkDelay = median(PD.delaySamples, PD.delayN);
     PD.delayValid = true;
 
+    if (PD.meanLinkDelay < S.gptp.neighborPropDelayFloor_ns) {
+        PD.belowFloorTotal++;
+    }
+
     // what the slave subtracts from every Sync
     nsToTsI(&S.network.meanPathDelay, PD.meanLinkDelay);
 }
@@ -243,14 +279,15 @@ static void pdelay_try_complete(void) {
     PD.isMeasuringDelay = true;
 
     CLILOG(S.logging.logid && S.logging.timestamps, "[LOG-TS:P] ");
-    CLILOG(S.logging.timestamps, "Pdelay #%u: t1 %d.%09d t2 %d.%09d t3 %d.%09d t4 %d.%09d -> %d ns, nrr %.9f\n",
+    CLILOG(S.logging.timestamps, "Pdelay #%u: t1 %d.%09d t2 %d.%09d t3 %d.%09d t4 %d.%09d -> %d ns, nrr %.9f, sample %d ns\n",
            (unsigned)PD.seq,
            (int32_t)PD.t1.sec, PD.t1.nanosec,
            (int32_t)PD.t2.sec, PD.t2.nanosec,
            (int32_t)PD.t3.sec, PD.t3.nanosec,
            (int32_t)PD.t4.sec, PD.t4.nanosec,
            (int32_t)PD.meanLinkDelay,
-           PD.nrr);
+           PD.nrr,
+           (int32_t)PD.delaySamples[(PD.delayHead + PTP_GPTP_DELAY_FILTER_LEN - 1) % PTP_GPTP_DELAY_FILTER_LEN]);
 
     ptp_gptp_pdelay_judge();
 }
@@ -550,4 +587,8 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
     }
 
     pdelay_try_complete();
+}
+
+uint32_t ptp_gptp_pdelay_below_floor_total(void) {
+    return PD.belowFloorTotal;
 }

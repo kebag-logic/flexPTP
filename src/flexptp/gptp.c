@@ -106,6 +106,7 @@ void ptp_gptp_init(void) {
     S.gptp.linkUp = true;
 
     S.gptp.neighborPropDelayThresh_ns = PTP_GPTP_NEIGHBOR_PROP_DELAY_THRESH_NS;
+    S.gptp.neighborPropDelayFloor_ns = PTP_GPTP_NEIGHBOR_PROP_DELAY_FLOOR_NS;
     S.gptp.allowedLostResponses = PTP_GPTP_ALLOWED_LOST_RESPONSES;
     S.gptp.gmCapable = true;
     S.gptp.minorVersion = PTP_GPTP_MINOR_VERSION;

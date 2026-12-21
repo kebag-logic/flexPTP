@@ -83,6 +83,7 @@ class Mock:
 
         # configuration
         self.nbthresh = 800
+        self.nbfloor = -150
         self.lostresp = 9
         self.gmcapable = True
         self.rsync = False
@@ -159,6 +160,8 @@ class Mock:
 
             if w[1:3] == ["gptp", "nbthresh"]:
                 self.nbthresh = int(w[3])
+            elif w[1:3] == ["gptp", "nbfloor"]:
+                self.nbfloor = int(w[3])
             elif w[1:3] == ["gptp", "lostresp"]:
                 self.lostresp = int(w[3])
             elif w[1:3] == ["gptp", "gmcapable"]:
@@ -306,7 +309,7 @@ class Mock:
 
             # a complete exchange decides; a lost one only once too many are lost
             if complete:
-                self.as_capable = not multiple and not looped and self.mld <= self.nbthresh
+                self.as_capable = not multiple and not looped and self.nbfloor <= self.mld <= self.nbthresh
             elif self.lost > self.lostresp:
                 self.as_capable = False
 

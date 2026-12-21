@@ -600,6 +600,7 @@ typedef struct {
     bool multipleResponders; ///< the last request was answered by more than one port
     bool selfResponder;      ///< the last response came from our own clockIdentity
     bool isMeasuringDelay;   ///< 802.1AS isMeasuringDelay
+    bool belowFloor;         ///< meanLinkDelay was below neighborPropDelayFloor when last judged
 
     // ---- the multiple-responder cease (Milan v1.2 4.2.6.2.5) ----
     uint64_t firstClock;     ///< clockIdentity of the first Pdelay_Resp to the request in flight (wire order)
@@ -613,6 +614,7 @@ typedef struct {
     uint32_t lostTotal;     ///< requests without a complete response
     uint32_t multipleTotal; ///< requests answered by more than one port
     uint32_t ceaseTotal;    ///< multiple-responder ceases
+    uint32_t belowFloorTotal; ///< exchanges completed with meanLinkDelay below neighborPropDelayFloor
 } PtpGptpPdelayState;
 
 /**
@@ -769,6 +771,7 @@ typedef struct {
 
     // ---- configuration (kept across resets) ----
     int64_t neighborPropDelayThresh_ns; ///< asCapable needs a link delay at most this
+    int64_t neighborPropDelayFloor_ns;  ///< asCapable needs a link delay at least this (gptp_settings.h)
     uint16_t allowedLostResponses;      ///< consecutive unanswered Pdelay_Req tolerated
     bool gmCapable;                     ///< this end station may become grandmaster
     uint8_t minorVersion;               ///< minorVersionPTP of the messages sent: 1 or 0 (gptp_settings.h)

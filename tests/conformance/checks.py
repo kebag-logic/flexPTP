@@ -46,6 +46,7 @@ SLAVE_WITHIN_S = 15.0            # with a better grandmaster, SLAVE within
 RESELECT_WITHIN_S = 6.0          # a better/worse Announce changes the role within
 ASCAP_DROP_WITHIN_S = 4.0        # asCapable drops within (except lost responses)
 ASCAP_BACK_WITHIN_S = 6.0        # and comes back within
+FLOOR_DROP_WITHIN_S = 5.0        # below the floor from a full filter: the 4th exchange (1 s apart) and up to 1 s more
 LINK_BACK_WITHIN_S = 10.0        # SLAVE again after link-up within (G1.1)
 
 ANNOUNCE_TIMEOUT_S = (2.5, 5.0)  # 3 announce intervals of 1 s
@@ -349,6 +350,9 @@ def g2_rate_delay(ctx: Context) -> list:
 
 LATENCY_NS = 40_000                     # large against veth's jitter, so a shift of half of it stands out
 LATENCY_TOL_NS = 5_000
+# a 40 us latency puts the veth's link delay of a few us about 20 us below zero, below the floor of -150 ns: the
+# latency checks lower it for every DUT they compare, as the suite raises the threshold
+LATENCY_FLOOR = "ptp gptp nbfloor %d" % -LATENCY_NS
 
 
 def _settled(dut: Dut, gm_id: bytes) -> Optional[tuple]:
@@ -381,7 +385,7 @@ def g2_latency(ctx: Context) -> list:
 
     for name, config in (("base", []), ("G2.5a", ["ptp latency %d 0" % LATENCY_NS]),
                          ("G2.5b", ["ptp latency 0 %d" % LATENCY_NS])):
-        dut = ctx.dut(config, offset_ns=0, drift_ppb=0)
+        dut = ctx.dut([LATENCY_FLOOR] + config, offset_ns=0, drift_ppb=0)
         seen[name] = _settled(dut, gm.identity)
         dut.stop()
 
@@ -442,7 +446,7 @@ def g2_latency_speed(ctx: Context) -> list:
                          ("G2.5c", ["ptp latency 0 0", "ptp latency %d 0 %d" % (LATENCY_NS, speed)]),
                          ("G2.5d", ["ptp latency %d 0 %d" % (LATENCY_NS, other)]),
                          ("G2.5e", ["ptp latency %d 0" % LATENCY_NS, "ptp latency 0 0 %d" % speed])):
-        dut = ctx.dut(config, offset_ns=0, drift_ppb=0)
+        dut = ctx.dut([LATENCY_FLOOR] + config, offset_ns=0, drift_ppb=0)
         seen[name] = _settled(dut, gm.identity)
         dut.stop()
 
@@ -565,6 +569,26 @@ def g2_ascapable(ctx: Context) -> list:
 
     r = _ascap_cycle(dut, loop, unloop, ASCAP_DROP_WITHIN_S)
     out.append(("G2.3d", None not in r, "the DUT's own identity answering: " + _fmt_cycle(r)))
+
+    # e: neighborPropDelay below the floor (-150 ns by default; Milan v1.2 4.2.6.2.7 keeps asCapable down to -80 ns):
+    # the responder's t2 early and t3 late, by enough that the delay reads about -200 us whatever the veth's own. The
+    # delay stays published, signed, while asCapable is cleared.
+    time.sleep(2.0)
+    published = []
+
+    def skewed():
+        resp.extra_delay_ns = -2 * VETH_NBTHRESH_NS
+
+    def unskewed():
+        st = dut.status()
+        published.append(st.meanLinkDelay_ns if st is not None else None)
+        resp.extra_delay_ns = 0
+
+    r = _ascap_cycle(dut, skewed, unskewed, FLOOR_DROP_WITHIN_S)
+    mld = published[0] if published else None
+    signed = mld is not None and mld < -VETH_NBTHRESH_NS
+    out.append(("G2.3e", None not in r and signed, "link delay below the floor: %s; meanLinkDelay %s ns once cleared" % (
+        _fmt_cycle(r), mld)))
 
     return out
 

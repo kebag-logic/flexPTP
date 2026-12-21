@@ -9,10 +9,10 @@
 // meanLinkDelay_ns (gptp_status.c), which the AVDECC entity reads.
 //
 // Milan v1.2 4.2.6.2.7: a measured delay from -80 ns to 0 does not clear
-// asCapable. The owner ruling of 2026-11-24 (FPGA-gPTP #109) goes further: a
-// negative delay is never a fault, at any magnitude. It is used and published
-// signed; only the reader's public word, GET_AVB_INFO's propagation_delay
-// (IEEE 1722.1-2021 7.4.40.2), clamps it to 0. An unsigned step anywhere on
+// asCapable; down to the floor (-150 ns, test_pdelay_floor.c) none does. It is
+// used and published signed, also below the floor; only the reader's public
+// word, GET_AVB_INFO's propagation_delay (IEEE 1722.1-2021 7.4.40.2), clamps it
+// to 0. An unsigned step anywhere on
 // the way would turn -80 into a delay of 2^64 - 80 ns and clear asCapable.
 
 #include <inttypes.h>
@@ -233,6 +233,7 @@ static void start(void) {
     S.gptp.computeNrr = true;
     S.gptp.computeDelay = true;
     S.gptp.neighborPropDelayThresh_ns = PTP_GPTP_NEIGHBOR_PROP_DELAY_THRESH_NS;
+    S.gptp.neighborPropDelayFloor_ns = PTP_GPTP_NEIGHBOR_PROP_DELAY_FLOOR_NS;
     S.gptp.allowedLostResponses = PTP_GPTP_ALLOWED_LOST_RESPONSES;
     ptp_gptp_pdelay_reset();
 }
@@ -267,7 +268,7 @@ static void check_path(const char *what, int64_t want) {
 
 // ---- the cases ----
 
-// -80, -1 and 0 ns, each from raw exchanges: the turnaround longer than the round trip by twice the delay
+// -80, -1, 0 and -150 ns, each from raw exchanges: the turnaround longer than the round trip by twice the delay
 static void test_raw_exchanges(void) {
     static const struct {
         const char *what;
@@ -277,8 +278,8 @@ static void test_raw_exchanges(void) {
         {"-80 ns, part of it in negative correctionFields", 1000, 1200, 25, -15, -80},
         {"-1 ns", 1000, 1002, 0, 0, -1},
         {"0 ns", 1000, 1000, 0, 0, 0},
-        {"-263 ns (any magnitude)", 1000, 1526, 0, 0, -263},
-        {"-5 ms (any magnitude)", 1000, 10001000, 0, 0, -5000000},
+        {"-150 ns (the floor)", 1000, 1300, 0, 0, -150},
+        {"-150 ns, part of it in negative correctionFields", 1000, 1350, 25, -25, -150},
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -305,9 +306,10 @@ static void test_median_of_signed_samples(void) {
     check_path("median of {3, -80, -1, 0, -263, 2, -5}", -1);
 }
 
-// the judgement alone (Milan v1.2 4.2.6.1.1, 4.2.6.2.7; IEEE 802.1AS-2020 11.2.2): only above the threshold
+// the judgement alone (Milan v1.2 4.2.6.1.1, 4.2.6.2.7; IEEE 802.1AS-2020 11.2.2): only above the threshold (below
+// the floor: test_pdelay_floor.c)
 static void test_judge(void) {
-    static const int64_t keep[] = {-80, -1, 0, 799, 800, -801, -5000000, INT64_MIN / 2};
+    static const int64_t keep[] = {-150, -80, -1, 0, 799, 800};
     for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); i++) {
         start();
         exchange(1000, 1000, 0, 0);

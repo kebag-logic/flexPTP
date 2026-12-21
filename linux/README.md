@@ -133,7 +133,8 @@ These match IEEE 802.1AS-2020 10.7.2.1 and 11.5.2.1 mean intervals.
 ```sh
 make -C tests/linux check      # both of the below
 make -C tests/linux unit       # the transmit timestamp matcher: out of order, duplicate, late, lost, full;
-                               # a negative link delay: -80, -1 and 0 ns kept signed and asCapable
+                               # a negative link delay: -80, -1 and 0 ns kept signed and asCapable;
+                               # below the floor (-150 ns) asCapable cleared, the delay still signed
 make -C tests/linux netns      # two daemons over veth in unshare -rn (no root needed)
 ```
 

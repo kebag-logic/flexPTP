@@ -33,6 +33,15 @@ int64_t ptp_gptp_get_neighbor_prop_delay_thresh(void) {
     return S.gptp.neighborPropDelayThresh_ns;
 }
 
+void ptp_gptp_set_neighbor_prop_delay_floor(int64_t ns) {
+    S.gptp.neighborPropDelayFloor_ns = ns;
+    apply();
+}
+
+int64_t ptp_gptp_get_neighbor_prop_delay_floor(void) {
+    return S.gptp.neighborPropDelayFloor_ns;
+}
+
 void ptp_gptp_set_allowed_lost_responses(uint16_t n) {
     S.gptp.allowedLostResponses = n;
     apply();

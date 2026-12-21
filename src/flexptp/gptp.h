@@ -33,6 +33,10 @@ extern "C" {
 #define PTP_GPTP_NEIGHBOR_PROP_DELAY_THRESH_NS (800) ///< neighborPropDelayThresh
 #endif
 
+#ifndef PTP_GPTP_NEIGHBOR_PROP_DELAY_FLOOR_NS
+#define PTP_GPTP_NEIGHBOR_PROP_DELAY_FLOOR_NS (-150) ///< the lowest link delay that keeps asCapable (gptp_settings.h)
+#endif
+
 #ifndef PTP_GPTP_ALLOWED_LOST_RESPONSES
 #define PTP_GPTP_ALLOWED_LOST_RESPONSES (9) ///< allowedLostResponses
 #endif
@@ -186,6 +190,11 @@ void ptp_gptp_pdelay_judge(void);
  * @param pHeader its header
  */
 void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader);
+
+/**
+ * @return the exchanges completed since the reset with the filtered link delay below neighborPropDelayFloor
+ */
+uint32_t ptp_gptp_pdelay_below_floor_total(void);
 
 // ---- gptp_bmca.c: the BMCA ----
 
