@@ -44,6 +44,13 @@ static bool pdelay_2011(void) {
  * 802.1AS-2020 11.2.19 takes a response until the next request; one in the
  * second half of the interval is left to count as lost. Taken when the
  * request is sent, from the interval it is sent at.
+ *
+ * Half the interval is no clause's figure: it is where conformance testing
+ * separates a late response that still counts from one that does not. It
+ * departs from Milan v1.2 4.2.6.2.6, by which responses later than 10 ms
+ * but before the next request should not clear asCapable: here those of the
+ * second half of the interval do, once more than the allowed number are
+ * lost in a row.
  */
 static int64_t pdelay_response_limit_ns(void) {
     int64_t half = (int64_t)ldexp(500e6, S.gptp.logPdelay);

@@ -97,7 +97,11 @@ bool ptp_gptp_get_path_retain(void);
  */
 void ptp_gptp_set_cease(uint16_t seconds);
 
-/** Select Milan requester loss handling and its bounded-response policy. */
+/**
+ * Select Milan requester loss handling and its bounded-response policy: a Pdelay_Resp later after its request than
+ * half the request interval (and than 15 ms) counts as lost. The half interval is not from a clause, and is
+ * stricter than Milan v1.2 4.2.6.2.6 recommends (gptp_pdelay.c).
+ */
 void ptp_gptp_set_pdelay_2011(bool enabled);
 
 /** Return whether the Milan requester policy is selected. */
