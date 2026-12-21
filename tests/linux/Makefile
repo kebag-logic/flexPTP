@@ -71,6 +71,30 @@ $(O)/test_txts: test_txts.c $(TXTS) $(TOP)/src/flexptp/port/example_netstack_dri
 	@mkdir -p $(O)
 	$(CC) $(CFLAGS) -o $@ test_txts.c $(TXTS)
 
+# task_ptp.c's units, which unit runs first
+unit: task-units
+
+task-units: $(O)/test_tick_clock $(O)/test_task_timers
+	$(O)/test_tick_clock
+	$(O)/test_task_timers
+
+.PHONY: task-units
+
+# task_ptp.c's clock as a platform without a monotonic one builds it (osless/flexptp_options.h); only the clock is
+# linked
+$(O)/test_tick_clock: test_tick_clock.c osless/flexptp_options.h $(TOP)/src/flexptp/task_ptp.c
+	@mkdir -p $(O)/osless
+	cd $(O)/osless && $(CC) -std=gnu11 -O2 -I$(TOP)/src -I$(CURDIR)/osless -ffunction-sections -fdata-sections \
+		-c $(TOP)/src/flexptp/task_ptp.c
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -I$(TOP)/src -Iosless -o $@ test_tick_clock.c $(O)/osless/task_ptp.o \
+		-Wl,--gc-sections
+
+# task_ptp.c as the daemon builds it, for the Pdelay timer's lifetime; only what unreg_task_ptp() needs is linked
+$(O)/test_task_timers: test_task_timers.c $(TOP)/src/flexptp/task_ptp.c
+	@mkdir -p $(O)/linux
+	cd $(O)/linux && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(TOP)/src/flexptp/task_ptp.c
+	$(CC) $(PDELAY_FLAGS) -Wall -Wextra -o $@ test_task_timers.c $(O)/linux/task_ptp.o -Wl,--gc-sections -lpthread -lrt
+
 $(O)/test_pdelay_negative: test_pdelay_negative.c $(PDELAY_UNITS)
 	@mkdir -p $(O)/pdelay
 	cd $(O)/pdelay && $(CC) $(PDELAY_FLAGS) -c $(PDELAY_UNITS)
