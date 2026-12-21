@@ -327,14 +327,14 @@ static void test_judge(void) {
 
 /**
  * The Milan response policy (pdelay2011): a response completes its exchange up to half the current request interval
- * after the request (t4 - t1), and a later one is left to count as lost. Without the policy a response completes
- * until the next request (IEEE 802.1AS-2020 11.2.19).
+ * after the request (t4 - t1), and at the shortest intervals up to 15.006181 ms as before; a later one is left to
+ * count as lost. Without the policy a response completes until the next request (IEEE 802.1AS-2020 11.2.19).
  */
 static void test_response_deadline(void) {
     static const struct {
         int8_t logPdelay;
         int64_t limit;
-    } at[] = {{0, 500000000}, {-1, 250000000}, {1, 1000000000}};
+    } at[] = {{0, 500000000}, {-1, 250000000}, {1, 1000000000}, {-5, 15625000}, {-6, 15006181}, {-7, 15006181}};
 
     for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
         int64_t limit = at[i].limit;
