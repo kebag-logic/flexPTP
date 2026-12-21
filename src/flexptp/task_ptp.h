@@ -97,6 +97,24 @@ void ptp_transmit_timestamp_lost(uint32_t uid);
 bool ptp_aux_timer_set(uint32_t period_us);
 
 /**
+ * The monotonic clock: never set, never stepped. On a platform without one,
+ * the heartbeat ticks counted.
+ *
+ * @return the time in nanoseconds
+ */
+int64_t ptp_monotonic_ns(void);
+
+/**
+ * Have a PTP_CEV_PDELAY_TIMER core event arrive once, at a time of
+ * ptp_monotonic_ns(); a later call replaces the time. On a platform without a
+ * timer of its own, none arrives: the heartbeat ticks are the only wakes.
+ *
+ * @param at_ns when, in nanoseconds of ptp_monotonic_ns()
+ * @return true if the event will arrive
+ */
+bool ptp_pdelay_timer_set(int64_t at_ns);
+
+/**
  * Read transmit timestamp and release message buffer area.
  * 
  * @param tag unique message tag

@@ -114,6 +114,12 @@ static uint32_t sAuxPeriodTicks = 0; // period in heartbeat ticks, 0: stopped
 static uint32_t sAuxTickCntr = 0;    // ticks since the last expiry
 #endif
 
+// Pdelay timer (see ptp_pdelay_timer_set())
+#ifdef FLEXPTP_LINUX
+static timer_t sPdelayTmr;
+static bool sPdelayTmrCreated = false;
+#endif
+
 // queues for message reception and transmission
 #ifdef FLEXPTP_FREERTOS
 static QueueHandle_t sEventFIFO;
@@ -311,6 +317,70 @@ static void ptp_remove_aux_tmr() {
 #endif
 }
 
+int64_t ptp_monotonic_ns(void) {
+#ifdef FLEXPTP_LINUX
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+#else
+    return (int64_t)ptp_get_tick() * PTP_HEARTBEAT_TICK_US * 1000;
+#endif
+}
+
+#ifdef FLEXPTP_LINUX
+/**
+ * Pdelay timer expiry: hand a PTP_CEV_PDELAY_TIMER event to the core.
+ */
+static void ptp_pdelay_tmr_cb(union sigval data) {
+    (void)data;
+
+    PtpCoreEvent event = {.code = PTP_CEV_PDELAY_TIMER, .w = {.w = 0}, .dw = {.dw = 0}};
+    ptp_event_enqueue(&event);
+}
+#endif
+
+bool ptp_pdelay_timer_set(int64_t at_ns) {
+#ifdef FLEXPTP_LINUX
+    // created on first use, on the clock of ptp_monotonic_ns()
+    if (!sPdelayTmrCreated) {
+        struct sigevent sev = {
+            .sigev_notify = SIGEV_THREAD,
+            .sigev_notify_function = ptp_pdelay_tmr_cb,
+            .sigev_value = {.sival_ptr = NULL}};
+
+        if (timer_create(CLOCK_MONOTONIC, &sev, &sPdelayTmr) < 0) {
+            return false;
+        }
+
+        sPdelayTmrCreated = true;
+    }
+
+    // once, at an absolute time: one already past expires at once
+    struct itimerspec its;
+    memset(&its, 0, sizeof(its));
+    its.it_value.tv_sec = at_ns / 1000000000;
+    its.it_value.tv_nsec = at_ns % 1000000000;
+
+    return timer_settime(sPdelayTmr, TIMER_ABSTIME, &its, NULL) == 0;
+#else
+    (void)at_ns;
+    return false;
+#endif
+}
+
+/**
+ * Remove the Pdelay timer.
+ */
+static void ptp_remove_pdelay_tmr() {
+#ifdef FLEXPTP_LINUX
+    if (sPdelayTmrCreated) {
+        timer_delete(sPdelayTmr);
+        sPdelayTmrCreated = false;
+    }
+#endif
+}
+
 void ptp_stop_heartbeat_tmr() {
 #ifdef FLEXPTP_FREERTOS
     xTimerStop(sHeartBeatTmr, 0);
@@ -500,6 +570,7 @@ bool reg_task_ptp() {
 void unreg_task_ptp() {
     ptp_remove_heartbeat_tmr(); // remove the heartbeat timer
     ptp_remove_aux_tmr();       // and the auxiliary timer
+    ptp_remove_pdelay_tmr();    // and the Pdelay timer
     NsdInitSettings nsdInit = {
         -1, -1, {}, {}};
     ptp_nsd_init(&nsdInit); // de-initialize the network stack driver
