@@ -480,6 +480,45 @@ static void test_reset_gap(void) {
 }
 
 /**
+ * A new run of the stack starts its Pdelay_Req sequenceId where its seed puts it, not at a fixed value: the answer to
+ * the first request of the run before, still on its way, names no request of this run. From there the sequenceId
+ * counts up by one, across 65535 too.
+ */
+static void test_run_start(void) {
+    start();
+    S.gptp.pdelay2011 = true;
+    ptp_gptp_pdelay_seed(0x1234abcd);
+    ptp_gptp_pdelay_reset();
+
+    TimestampI t1 = ts(1000, 0);
+    uint16_t first = request(t1);
+
+    RawPtpMessage resp, fu;
+    answer(&resp, &fu, first, t1, 400000000);
+
+    // the next run: nothing kept but what the seed gives
+    start();
+    S.gptp.pdelay2011 = true;
+    ptp_gptp_pdelay_seed(0x9e3779b9);
+    ptp_gptp_pdelay_reset();
+
+    TimestampI t1b = plus(t1, 250000000);
+    uint16_t again = request(t1b);
+    rx(&resp);
+    rx(&fu);
+    CHECK(again != first && PD.inFlight && !PD.haveResp && !PD.delayValid,
+          "start: the first request of a run is %u, that of the run before was %u, whose answer completes nothing",
+          again, first);
+
+    start();
+    ptp_gptp_pdelay_seed(0x0000fffe);
+    ptp_gptp_pdelay_reset();
+    uint16_t a = request(t1);
+    uint16_t b = request(plus(t1, 1000000000));
+    CHECK(a == 0xffff && b == 0, "start: seeded at 65534, the requests carry %u then %u", a, b);
+}
+
+/**
  * The response limit is that of the interval a request was sent at: a message interval request (IEEE 802.1AS-2020
  * 10.6.4.3) that changes the interval before the answer arrives does not move it.
  */
@@ -574,6 +613,7 @@ int main(void) {
     test_response_deadline();
     test_reset_stale_answer();
     test_reset_gap();
+    test_run_start();
     test_response_limit_of_the_request();
     test_takeover_feed();
 

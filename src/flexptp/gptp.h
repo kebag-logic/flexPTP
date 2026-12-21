@@ -160,6 +160,15 @@ void ptp_gptp_publish_status(void);
 void ptp_gptp_pdelay_reset(void);
 
 /**
+ * Set where the Pdelay_Req sequenceId of this run starts, once, as the stack
+ * starts: from a value that differs from run to run, so that an answer to a
+ * request of the run before names none of this run's.
+ *
+ * @param entropy any value that is not the same at every start
+ */
+void ptp_gptp_pdelay_seed(uint32_t entropy);
+
+/**
  * Advance the peer delay mechanism by one tick: send a Pdelay_Req when due,
  * and count the one before as lost if it was not answered.
  */

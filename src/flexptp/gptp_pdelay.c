@@ -315,6 +315,10 @@ static void pdelay_send_req(void) {
 
 // ---- interface ----
 
+void ptp_gptp_pdelay_seed(uint32_t entropy) {
+    PD.seq = (uint16_t)(entropy ^ (entropy >> 16));
+}
+
 void ptp_gptp_pdelay_reset(void) {
     // The sequenceId runs on across the reset (IEEE 802.1AS-2020 11.2.19.3 sets it anew when the state machine
     // starts over, not back to a fixed value): an answer to a request from before the reset, or that request's
