@@ -25,6 +25,7 @@
 #ifdef FLEXPTP_LINUX
 #include <errno.h>
 #include <sched.h>
+#include <sys/timerfd.h>
 #endif
 
 // ---------------------------
@@ -78,7 +79,8 @@ typedef enum {
     PTN_RECEIVE = 0x01,       ///< A message has been received
     PTN_TRANSMIT = 0x02,      ///< A message awaits transmission
     PTN_TRANSMIT_DONE = 0x04, ///< A transmit timestamp awaits delegation
-    PTN_EVENT = 0x08          ///< An event has occurred
+    PTN_EVENT = 0x08,         ///< An event has occurred
+    PTN_PDELAY_TIMER = 0x10   ///< The Pdelay timer has expired (Linux)
 } ProcThreadNotification;
 
 /**
@@ -114,10 +116,9 @@ static uint32_t sAuxPeriodTicks = 0; // period in heartbeat ticks, 0: stopped
 static uint32_t sAuxTickCntr = 0;    // ticks since the last expiry
 #endif
 
-// Pdelay timer (see ptp_pdelay_timer_set())
+// Pdelay timer (see ptp_pdelay_timer_set()): a timerfd the task polls, so that no thread of its own outlives the task
 #ifdef FLEXPTP_LINUX
-static timer_t sPdelayTmr;
-static bool sPdelayTmrCreated = false;
+static int sPdelayTmrFd = -1;
 #endif
 
 // queues for message reception and transmission
@@ -328,32 +329,14 @@ int64_t ptp_monotonic_ns(void) {
 #endif
 }
 
-#ifdef FLEXPTP_LINUX
-/**
- * Pdelay timer expiry: hand a PTP_CEV_PDELAY_TIMER event to the core.
- */
-static void ptp_pdelay_tmr_cb(union sigval data) {
-    (void)data;
-
-    PtpCoreEvent event = {.code = PTP_CEV_PDELAY_TIMER, .w = {.w = 0}, .dw = {.dw = 0}};
-    ptp_event_enqueue(&event);
-}
-#endif
-
 bool ptp_pdelay_timer_set(int64_t at_ns) {
 #ifdef FLEXPTP_LINUX
-    // created on first use, on the clock of ptp_monotonic_ns()
-    if (!sPdelayTmrCreated) {
-        struct sigevent sev = {
-            .sigev_notify = SIGEV_THREAD,
-            .sigev_notify_function = ptp_pdelay_tmr_cb,
-            .sigev_value = {.sival_ptr = NULL}};
-
-        if (timer_create(CLOCK_MONOTONIC, &sev, &sPdelayTmr) < 0) {
+    // created on first use, by the PTP task, the only thread that arms it or reads it
+    if (sPdelayTmrFd < 0) {
+        sPdelayTmrFd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        if (sPdelayTmrFd < 0) {
             return false;
         }
-
-        sPdelayTmrCreated = true;
     }
 
     // once, at an absolute time: one already past expires at once
@@ -362,7 +345,7 @@ bool ptp_pdelay_timer_set(int64_t at_ns) {
     its.it_value.tv_sec = at_ns / 1000000000;
     its.it_value.tv_nsec = at_ns % 1000000000;
 
-    return timer_settime(sPdelayTmr, TIMER_ABSTIME, &its, NULL) == 0;
+    return timerfd_settime(sPdelayTmrFd, TFD_TIMER_ABSTIME, &its, NULL) == 0;
 #else
     (void)at_ns;
     return false;
@@ -370,13 +353,13 @@ bool ptp_pdelay_timer_set(int64_t at_ns) {
 }
 
 /**
- * Remove the Pdelay timer.
+ * Remove the Pdelay timer, once the task that arms it has ended.
  */
 static void ptp_remove_pdelay_tmr() {
 #ifdef FLEXPTP_LINUX
-    if (sPdelayTmrCreated) {
-        timer_delete(sPdelayTmr);
-        sPdelayTmrCreated = false;
+    if (sPdelayTmrFd >= 0) {
+        close(sPdelayTmrFd);
+        sPdelayTmrFd = -1;
     }
 #endif
 }
@@ -570,7 +553,6 @@ bool reg_task_ptp() {
 void unreg_task_ptp() {
     ptp_remove_heartbeat_tmr(); // remove the heartbeat timer
     ptp_remove_aux_tmr();       // and the auxiliary timer
-    ptp_remove_pdelay_tmr();    // and the Pdelay timer
     NsdInitSettings nsdInit = {
         -1, -1, {}, {}};
     ptp_nsd_init(&nsdInit); // de-initialize the network stack driver
@@ -590,6 +572,7 @@ void unreg_task_ptp() {
         pthread_join(sTH, NULL);
     }
 #endif
+    ptp_remove_pdelay_tmr();      // and the Pdelay timer, which only the task arms
     ptp_deinit();                 // ptp subsystem de-initialization
     ptp_destroy_message_queues(); // destroy message queues and buffers
     sPTP_operating = false;       // the PTP subsystem is NOT operating anymore
@@ -933,18 +916,20 @@ void task_ptp(void) {
 #elif defined(FLEXPTP_LINUX)
 
     // prepare polling
-#define POLL_N_FD (4)
+#define POLL_N_FD (5)
     struct pollfd pfd[POLL_N_FD] = {
         {.fd = sRxPacketFIFO[0], .events = POLLIN, .revents = 0},
         {.fd = sTxPacketFIFO[0], .events = POLLIN, .revents = 0},
         {.fd = sTxCbFIFO[0], .events = POLLIN, .revents = 0},
         {.fd = sEventFIFO[0], .events = POLLIN, .revents = 0},
+        {.fd = sPdelayTmrFd, .events = POLLIN, .revents = 0}, // -1 until first armed: not polled
     };
     ProcThreadNotification notif_mapping[POLL_N_FD] = {
         PTN_RECEIVE,
         PTN_TRANSMIT,
         PTN_TRANSMIT_DONE,
-        PTN_EVENT};
+        PTN_EVENT,
+        PTN_PDELAY_TIMER};
 
     // call the poll
     int pret = poll(pfd, POLL_N_FD, -1);
@@ -1079,6 +1064,18 @@ fifo_pop(&sNotificationFIFO, &notification);
                 msgb_free(&sRawRxMsgBuf, pRawMsg);
             }
         }
+
+#ifdef FLEXPTP_LINUX
+        /* ---- PDELAY TIMER ---- */
+        if (notification & PTN_PDELAY_TIMER) {
+            uint64_t expirations;
+
+            if (read(sPdelayTmrFd, &expirations, sizeof(expirations)) == sizeof(expirations)) {
+                PtpCoreEvent event = {.code = PTP_CEV_PDELAY_TIMER, .w = {.w = 0}, .dw = {.dw = 0}};
+                ptp_process_event(&event);
+            }
+        }
+#endif
 
         /* ---- EVENT ----- */
         if (notification == PTN_EVENT) {
