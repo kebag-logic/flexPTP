@@ -119,6 +119,9 @@ static uint32_t sAuxTickCntr = 0;    // ticks since the last expiry
 // Pdelay timer (see ptp_pdelay_timer_set()): a timerfd the task polls, so that no thread of its own outlives the task
 #ifdef FLEXPTP_LINUX
 static int sPdelayTmrFd = -1;
+#else
+static uint64_t sTicks;    // heartbeat ticks counted by ptp_monotonic_ns(), on past the 32-bit count's wrap
+static uint32_t sLastTick; // the 32-bit count when it last read it
 #endif
 
 // queues for message reception and transmission
@@ -325,7 +328,12 @@ int64_t ptp_monotonic_ns(void) {
 
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 #else
-    return (int64_t)ptp_get_tick() * PTP_HEARTBEAT_TICK_US * 1000;
+    // the ticks since the last reading, modulo 2^32: the count wraps, this clock does not
+    uint32_t tick = ptp_get_tick();
+    sTicks += (uint32_t)(tick - sLastTick);
+    sLastTick = tick;
+
+    return (int64_t)sTicks * PTP_HEARTBEAT_TICK_US * 1000;
 #endif
 }
 
@@ -485,6 +493,9 @@ bool reg_task_ptp() {
 
     // initialize PTP subsystem
     ptp_init();
+#ifndef FLEXPTP_LINUX
+    sLastTick = ptp_get_tick(); // the tick count starts over, ptp_monotonic_ns() goes on
+#endif
 
     // load config if provided
 #ifdef PTP_CONFIG_PTR
