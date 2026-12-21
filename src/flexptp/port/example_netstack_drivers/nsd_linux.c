@@ -1229,7 +1229,7 @@ void ptp_nsd_transmit_msg(RawPtpMessage *pMsg, uint32_t uid) {
         }
 
         if (!added) {
-            ptp_transmit_timestamp_lost(uid);
+            ptp_transmit_unsent(uid);
             return;
         }
 
@@ -1267,18 +1267,18 @@ void ptp_nsd_transmit_msg(RawPtpMessage *pMsg, uint32_t uid) {
         send_ok = (sent == (ssize_t)pMsg->size);
     }
 
-    // a general message has no timestamp to wait for; a failed one has none either
+    // a general message has no timestamp to wait for; a failed one has none either, and never left
     if (event && !send_ok) {
         pthread_mutex_lock(&txts_lock);
         txts_remove(&txts, uid);
         pthread_mutex_unlock(&txts_lock);
 
-        ptp_transmit_timestamp_lost(uid);
+        ptp_transmit_unsent(uid);
     } else if (!event) {
         if (send_ok) {
             ptp_transmit_timestamp_cb(uid, 0, 0);
         } else {
-            ptp_transmit_timestamp_lost(uid);
+            ptp_transmit_unsent(uid);
         }
     }
 }

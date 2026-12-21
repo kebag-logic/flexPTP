@@ -311,6 +311,7 @@ static void pdelay_req_sent(const RawPtpMessage *pMsg) {
     // it is on the wire: the interval to the next request runs from here, whatever delayed it in the queue
     PD.sentNs = ptp_monotonic_ns();
     PD.left = true;
+    PD.queuedTicks = UINT8_MAX;
 
     if (!PD.inFlight) {
         return;
@@ -362,14 +363,18 @@ static bool pdelay_send_req(void) {
     PD.firstClock = 0;
     PD.otherClock = false;
 
-    bool left = PD.left; // of the request before
+    // of the request before
+    bool left = PD.left;
+    uint8_t queuedTicks = PD.queuedTicks;
     PD.left = false;
+    PD.queuedTicks = 0;
 
     // a full queue: not sent, and tried again on the next tick
     if (!ptp_transmit_enqueue(&msg)) {
         PD.inFlight = false;
         PD.seq--;
         PD.left = left;
+        PD.queuedTicks = queuedTicks;
         PD.tmr = UINT16_MAX;
         return false;
     }
@@ -385,6 +390,29 @@ static bool pdelay_send_req(void) {
     PTP_IUEV(PTP_UEV_PDELAY_REQ_SENT);
 
     return true;
+}
+
+void ptp_gptp_pdelay_req_lost(const RawPtpMessage *pMsg, bool sent) {
+    PtpHeader h;
+    ptp_extract_header(&h, pMsg->data);
+
+    if (!S.gptp.enabled || (h.sequenceID != PD.seq)) {
+        return;
+    }
+
+    PD.queuedTicks = UINT8_MAX;
+
+    // it went to the network stack, which has it no longer than the margin pdelay_due() allows for it
+    if (sent) {
+        PD.sentNs = ptp_monotonic_ns();
+        return;
+    }
+
+    // it never left: it goes again on the next tick, as when the queue refuses it
+    PD.inFlight = false;
+    PD.seq--;
+    PD.unsent = true;
+    PD.tmr = UINT16_MAX;
 }
 
 // ---- interface ----
@@ -404,6 +432,7 @@ void ptp_gptp_pdelay_reset(void) {
     int64_t sentNs = PD.sentNs;
     bool sentAny = PD.sentAny;
     bool left = PD.left;
+    uint8_t queuedTicks = PD.queuedTicks;
 
     memset(&PD, 0, sizeof(PD));
 
@@ -411,6 +440,7 @@ void ptp_gptp_pdelay_reset(void) {
     PD.sentNs = sentNs;
     PD.sentAny = sentAny;
     PD.left = left;
+    PD.queuedTicks = queuedTicks;
 
     PD.nrr = 1.0;
 
@@ -460,6 +490,11 @@ static bool pdelay_cease_close(void) {
 static void pdelay_due(void);
 
 void ptp_gptp_pdelay_tick(void) {
+    // the last request's message ages in the transmit buffer (msgb_tick(), after this)
+    if (PD.queuedTicks < UINT8_MAX - 1) {
+        PD.queuedTicks++;
+    }
+
     if (!S.gptp.linkUp || S.gptp.pdelayStopped) {
         return;
     }
@@ -504,7 +539,8 @@ void ptp_gptp_pdelay_timer(void) {
  * pdelayIntervalTimer as each request is sent, and send the next when
  * currentTime - pdelayIntervalTimer >= pdelayReqInterval (its value from
  * 11.5.2.2). Here the last request was sent when its egress timestamp came
- * back, on the monotonic clock, and a reset does not forget it. The interval
+ * back, on the monotonic clock, and a reset does not forget it; no request
+ * goes while the one before may still be sent. The interval
  * may not have passed when its tick comes: the request is then held until it
  * has, and sent by the Pdelay timer (or by a later tick, should no timer
  * fire). As a request sent by the timer is off the tick grid, that is the
@@ -516,21 +552,28 @@ void ptp_gptp_pdelay_timer(void) {
 static void pdelay_due(void) {
     int64_t next = PD.sentNs + ptp_gptp_log_to_ns(S.gptp.logPdelay);
 
-    // its egress not reported yet: it may still be in the queue, until its message's time to live runs out
+    // its egress not reported: it may still leave, from the queue until its message's time to live runs out, from
+    // the network stack within that time after the stack took it
     if (!PD.left) {
         next += (int64_t)(FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2) * PTP_HEARTBEAT_TICK_US * 1000;
     }
 
-    if (PD.sentAny && (ptp_monotonic_ns() < next)) {
+    // its message unreported in the transmit buffer: it may still be sent, until it is reported or has expired
+    bool queued = (PD.queuedTicks <= FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 1);
+
+    // a request that did not go is sent again on the next tick: it was due
+    if (PD.sentAny && !PD.unsent && (queued || (ptp_monotonic_ns() < next))) {
         PD.held = true;
-        ptp_pdelay_timer_set(next);
+        if (!queued) {
+            ptp_pdelay_timer_set(next);
+        }
         return;
     }
 
     PD.held = false;
     PD.tmr = 0;
 
-    // the queue refused the request: it goes again on the next tick, its window before closed already
+    // the request did not go: it goes again on the next tick, its window before closed already
     if (PD.unsent) {
         PD.unsent = !pdelay_send_req();
         return;

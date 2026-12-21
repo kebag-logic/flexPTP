@@ -103,7 +103,8 @@ A reader still holding a mapping of a removed block sees `updates` stop moving.
   The key is read from the frame the kernel echoes on the error queue (`nsd_linux_txts.c`), so the order they arrive in does not matter.
   * A timestamp that has not come back within 20 ms (`linux_nsd_set_txts_timeout_ms()`) is reported
     lost (`ptp_transmit_timestamp_lost()`), and the core releases the message.
-  * So is an event message whose `sendto()` fails, e.g. with the interface down.
+  * An event message whose `sendto()` fails, e.g. with the interface down, is reported not sent
+    (`ptp_transmit_unsent()`): it never left.
   * A timestamp that arrives after its timeout is dropped.
   * The task loop's wait after a transmission is bounded too, at three times that timeout, as a
     safety net.

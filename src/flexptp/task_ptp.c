@@ -4,6 +4,7 @@
 
 #include "config.h"
 #include "event.h"
+#include "gptp.h"
 #include "msg_buf.h"
 #include "network_stack_driver.h"
 #include "profiles.h"
@@ -92,7 +93,8 @@ typedef struct {
     uint32_t nanoseconds; ///< Timestamp nanoseconds
 } TxTs;
 
-#define TXTS_LOST_NS (0xFFFFFFFFu) ///< nanoseconds marking a transmit timestamp that will never arrive
+#define TXTS_LOST_NS (0xFFFFFFFFu)   ///< nanoseconds marking a transmit timestamp that will never arrive
+#define TXTS_UNSENT_NS (0xFFFFFFFEu) ///< nanoseconds marking a message that was not sent
 
 // -----------------------------
 
@@ -816,6 +818,10 @@ void ptp_transmit_timestamp_lost(uint32_t uid) {
     ptp_transmit_timestamp_cb(uid, 0, TXTS_LOST_NS);
 }
 
+void ptp_transmit_unsent(uint32_t uid) {
+    ptp_transmit_timestamp_cb(uid, 0, TXTS_UNSENT_NS);
+}
+
 bool ptp_read_and_clear_transmit_timestamp(uint32_t tag, TimestampI *pTs) {
     // fetch message
     RawPtpMessage *pRawMsg = msgb_get_sent_by_tag(&sRawTxMsgBuf, tag);
@@ -982,13 +988,18 @@ fifo_pop(&sNotificationFIFO, &notification);
             CLILOG(S.logging.logid && S.logging.transmission, "[LOG-TX] ");
             CLILOG(S.logging.transmission, "[% 8u]---> %u\n", S.ticks, ts.uid);
             RawPtpMessage *pRawMsg = msgb_get_by_uid(&sRawTxMsgBuf, ts.uid);
-            if ((pRawMsg != NULL) && (ts.nanoseconds == TXTS_LOST_NS)) {
-                // the timestamp will never arrive: no callback, release the message
+            bool sent = (ts.nanoseconds != TXTS_UNSENT_NS);
+            if ((pRawMsg != NULL) && ((ts.nanoseconds == TXTS_LOST_NS) || !sent)) {
+                // the timestamp will never arrive: no callback, release the message; the peer delay requester
+                // learns whether its request left
+                if (pRawMsg->tx_mt == PTP_MT_PDelay_Req) {
+                    ptp_gptp_pdelay_req_lost(pRawMsg, sent);
+                }
                 msgb_free(&sRawTxMsgBuf, pRawMsg);
                 S.stats.drop_cntrs.txts++;
 
                 CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-                CLILOG(S.logging.info, "Transmit timestamp lost (%u), message released.\n", ts.uid);
+                CLILOG(S.logging.info, "%s (%u), message released.\n", sent ? "Transmit timestamp lost" : "Message not sent", ts.uid);
             } else if (pRawMsg != NULL) {
                 // insert the timestamp, moved from where it was taken to the reference plane
                 pRawMsg->ts.sec = ts.seconds;

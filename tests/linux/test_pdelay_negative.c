@@ -611,6 +611,13 @@ static void test_response_limit_of_the_request(void) {
     }
 }
 
+// the egress timestamp of the last request sent, reported at the clock's time now
+static void egress(void) {
+    RawPtpMessage tx = sSent;
+    tx.ts = ts(1000, 0);
+    tx.pTxCb(&tx);
+}
+
 /**
  * The exchanges kept for the rate reported on taking over: each two-step one with its Pdelay_Resp_Follow_Up's
  * correctionField, fractional ns included; and they start over on an exchange that gives no rate (neighbour rate
@@ -661,10 +668,11 @@ static void test_takeover_feed(void) {
     rx(&m);
     CHECK(!PD.inFlight && sPoints == 4 && sRestarts == 3, "takeover: a one-step responder, the history starts over");
 
-    // no answers: the neighbour is lost
+    // no answers: the neighbour is lost (the requests leave)
     unsigned restarts = sRestarts;
     for (int k = 0; k < PTP_GPTP_ALLOWED_LOST_RESPONSES + 3; k++) {
         ptp_gptp_pdelay_tick();
+        egress();
     }
     CHECK(!PD.isMeasuringDelay && sRestarts > restarts, "takeover: the neighbour lost, the history starts over");
     CHECK(sFullClears == 0, "takeover: the Syncs followed are kept through all of it (%u full clears)", sFullClears);
@@ -692,13 +700,6 @@ static int64_t wake_latency(void) {
 static int64_t queue_delay(void) {
     uint32_t r = rng();
     return (r % 8 == 0) ? 500000 + r % 1500000 : 10000 + r % 50000;
-}
-
-// the egress timestamp of the last request sent, reported at the clock's time now
-static void egress(void) {
-    RawPtpMessage tx = sSent;
-    tx.ts = ts(1000, 0);
-    tx.pTxCb(&tx);
 }
 
 /**

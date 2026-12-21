@@ -194,6 +194,15 @@ void ptp_gptp_pdelay_tick(void);
 void ptp_gptp_pdelay_timer(void);
 
 /**
+ * A Pdelay_Req's egress timestamp will not come: it left without one (sent),
+ * or it never left.
+ *
+ * @param pMsg the request
+ * @param sent it was handed to the network stack
+ */
+void ptp_gptp_pdelay_req_lost(const RawPtpMessage *pMsg, bool sent);
+
+/**
  * Decide asCapable again, after its thresholds changed.
  */
 void ptp_gptp_pdelay_judge(void);

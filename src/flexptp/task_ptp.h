@@ -87,6 +87,15 @@ void ptp_transmit_timestamp_cb(uint32_t uid, uint32_t seconds, uint32_t nanoseco
 void ptp_transmit_timestamp_lost(uint32_t uid);
 
 /**
+ * Report that a message was not sent: the network stack refused it, and it
+ * never left. Otherwise as ptp_transmit_timestamp_lost(), which a driver that
+ * cannot tell the two apart reports instead.
+ *
+ * @param uid UID of the message
+ */
+void ptp_transmit_unsent(uint32_t uid);
+
+/**
  * Start, restart or stop the auxiliary timer. While it runs, a
  * PTP_CEV_AUX_TIMER core event arrives once every period. On a platform
  * without a timer of its own, the period is rounded to whole heartbeat ticks.
