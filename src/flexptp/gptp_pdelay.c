@@ -323,9 +323,10 @@ void ptp_gptp_pdelay_seed(uint32_t entropy) {
 }
 
 void ptp_gptp_pdelay_reset(void) {
-    // The sequenceId runs on across the reset (IEEE 802.1AS-2020 11.2.19.3 sets it anew when the state machine
-    // starts over, not back to a fixed value): an answer to a request from before the reset, or that request's
-    // egress timestamp, then names an older request and completes nothing.
+    // The sequenceId runs on across the reset (the MDPdelayReq state machine of IEEE 802.1AS-2020 11.2.19 does not
+    // put it back to a fixed value when it starts over; the clause number of that state is not verified here): an
+    // answer to a request from before the reset, or that request's egress timestamp, then names an older request
+    // and completes nothing.
     uint16_t seq = PD.seq;
 
     memset(&PD, 0, sizeof(PD));

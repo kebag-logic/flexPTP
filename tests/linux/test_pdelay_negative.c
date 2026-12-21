@@ -413,9 +413,9 @@ static void answer(RawPtpMessage *resp, RawPtpMessage *fu, uint16_t seq, Timesta
 
 /**
  * A reset of the port between a request and its answer (the link went down and came back): the next request does
- * not take the sequenceId of the one before the reset (IEEE 802.1AS-2020 11.2.19.3: the sequenceId is set anew when
- * the state machine starts over, not back to a fixed value), so that answer, and that request's egress timestamp,
- * belong to no open exchange.
+ * not take the sequenceId of the one before the reset (the MDPdelayReq state machine of IEEE 802.1AS-2020 11.2.19
+ * does not put it back to a fixed value when it starts over; the clause number of that state is not verified here),
+ * so that answer, and that request's egress timestamp, belong to no open exchange.
  */
 static void test_reset_stale_answer(void) {
     start();
