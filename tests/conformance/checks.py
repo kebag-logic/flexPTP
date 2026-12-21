@@ -1449,8 +1449,8 @@ def g3_grandmaster(ctx: Context) -> list:
             "Follow_Up for every Sync": f is not None,
             "Follow_Up information TLV": f is not None and f.msg.info is not None,
             "Follow_Up controlField 2": f is not None and f.msg.hdr.control == 2,
-            # twoStepFlag is defined for Sync and Pdelay_Resp only; every other flag is FALSE (IEEE 802.1AS-2011
-            # 11.4.2.3, Table 11-4)
+            # the default edition, IEEE 802.1AS-2020: twoStepFlag is defined for Sync and Pdelay_Resp only, every other
+            # flag is FALSE (10.6.2.2.8, Table 10-9); on 802.1AS-2011 ptpTimescale is set too (G3.8e)
             "Follow_Up flags 0": f is not None and f.msg.hdr.flags == 0,
             "Sync flags: twoStepFlag alone": s.hdr.flags == gptp.FLAG_TWO_STEP,
             "preciseOriginTimestamp near the Sync": f is not None and abs(f.msg.precise_origin - c.ts) < 1_000_000,
@@ -1833,6 +1833,27 @@ def _header_octets(caps: list) -> dict:
     return seen
 
 
+# the flagField of each message type but the Announce, per edition (minorVersionPTP)
+HEADER_FLAGS = {
+    # IEEE 802.1AS-2020 10.6.2.2.8, Table 10-9: twoStepFlag on Sync and Pdelay_Resp; ptpTimescale on the Announce alone
+    1: {"Sync": 0x0200, "Follow_Up": 0x0000, "Pdelay_Req": 0x0000, "Pdelay_Resp": 0x0200, "Pdelay_Resp_Follow_Up": 0x0000},
+    # IEEE 802.1AS-2011 10.5.2.2.6, Table 10-6: ptpTimescale reserved as TRUE, which conformance testing of that edition
+    # expects on these messages too (11.4.2)
+    0: {"Sync": 0x0208, "Follow_Up": 0x0008, "Pdelay_Req": 0x0008, "Pdelay_Resp": 0x0208, "Pdelay_Resp_Follow_Up": 0x0008},
+}
+
+
+def _header_flags(caps: list) -> dict:
+    """The flagField of each message type among the captures."""
+    seen = {}
+
+    for c in caps:
+        h = c.msg.hdr
+        seen.setdefault(gptp.MSG_NAMES.get(h.msg_type, hex(h.msg_type)), set()).add(h.flags)
+
+    return seen
+
+
 def _dut_messages(ctx: Context, dut: Dut, dut_id: bytes, seconds: float) -> list:
     """Every message the DUT sends in `seconds` as grandmaster, with a Pdelay initiator so that its Pdelay_Resp and
     Pdelay_Resp_Follow_Up are among them."""
@@ -1853,11 +1874,13 @@ def g3_header_quality(ctx: Context) -> list:
        8.6.2.3 b) and 8.6.2.4 b) as IEEE 802.1AS-2011/Cor1-2013 changed it; IEEE 802.1AS-2020 8.6.2.3, 8.6.2.4).
     b: by default every message carries minorVersionPTP 1 (IEEE 802.1AS-2020 10.6.2.2.4, 11.4.2.3).
     c: with "ptp gptp minorversion 0" every message's second octet is 0x02: the upper nibble is reserved in IEEE
-       802.1AS-2011 (Table 10-4, Table 11-4) and sent as 0 (10.5.1, 11.4.1), the edition Milan v1.2 4.2.6 builds on."""
+       802.1AS-2011 (Table 10-4, Table 11-4) and sent as 0 (10.5.1, 11.4.1), the edition Milan v1.2 4.2.6 builds on.
+    d, e: the flags of each message type in either edition (HEADER_FLAGS), and ptpTimescale on the Announce in both."""
     out = []
     ctx.responder()
 
-    for name, config, want in (("G3.8b", [], 0x12), ("G3.8c", ["ptp gptp minorversion 0"], 0x02)):
+    for name, config, want, flags_name, minor in (("G3.8b", [], 0x12, "G3.8d", 1),
+                                                  ("G3.8c", ["ptp gptp minorversion 0"], 0x02, "G3.8e", 0)):
         dut = ctx.dut(config)
 
         if wait_master(dut) is None:
@@ -1879,6 +1902,17 @@ def g3_header_quality(ctx: Context) -> list:
         missing = sorted(kinds - set(seen))
         out.append((name, not bad and not missing, "second octet 0x%02x expected; %s%s" % (
             want, "every message as expected (%s)" % ", ".join(sorted(seen)) if not bad else "found " + ", ".join(bad),
+            "; none sent: " + ", ".join(missing) if missing else "")))
+
+        flags = _header_flags(caps)
+        expected = HEADER_FLAGS[minor]
+        bad = sorted("%s %s" % (k, "/".join("0x%04x" % v for v in sorted(flags[k]))) for k in expected
+                     if k in flags and flags[k] != {expected[k]})
+        bad += ["Announce without ptpTimescale"] if any(not v & gptp.FLAG_PTP_TIMESCALE for v in flags.get("Announce", ())) else []
+        missing = sorted(set(expected) - set(flags))
+        out.append((flags_name, not bad and not missing, "%s; %s%s" % (
+            ", ".join("%s 0x%04x" % (k, v) for k, v in expected.items()),
+            "every message as expected" if not bad else "found " + ", ".join(bad),
             "; none sent: " + ", ".join(missing) if missing else "")))
         dut.stop()
 

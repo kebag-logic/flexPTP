@@ -101,3 +101,19 @@ $(O)/test_pdelay_floor: test_pdelay_floor.c $(FLOOR_UNITS)
 	cd $(O)/floor && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(FLOOR_UNITS)
 	$(CC) $(PDELAY_FLAGS) -Wall -Wextra -o $@ test_pdelay_floor.c \
 		$(addprefix $(O)/floor/,$(notdir $(FLOOR_UNITS:.c=.o))) -Wl,--gc-sections -lm -lpthread
+
+# the flags of every message an 802.1AS port sends, which unit runs too: the senders are built into the test itself
+unit: header-units
+
+header-units: $(O)/test_header_flags
+	$(O)/test_header_flags
+
+.PHONY: header-units
+
+HEADER_UNITS := $(addprefix $(TOP)/src/flexptp/,msg_utils.c timeutils.c format_utils.c gptp.c)
+
+$(O)/test_header_flags: test_header_flags.c $(wildcard $(TOP)/src/flexptp/*.[ch])
+	@mkdir -p $(O)/header
+	cd $(O)/header && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(HEADER_UNITS)
+	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -Wall -Wextra -ffunction-sections -fdata-sections -o $@ \
+		test_header_flags.c $(addprefix $(O)/header/,$(notdir $(HEADER_UNITS:.c=.o))) -Wl,--gc-sections -lm

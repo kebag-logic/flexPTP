@@ -70,6 +70,11 @@ The unqualified pair applies at other speeds.
 - **minorVersionPTP** defaults to 1 (IEEE 802.1AS-2020 10.6.2.2.3).
 
   `ptp gptp minorversion 0` supports IEEE 802.1AS-2011 profiles, where the nibble is reserved (Milan v1.2 4.2.6).
+
+  Such a profile also sets ptpTimescale (0x0008) in the flags of Sync, Follow_Up, Pdelay_Req, Pdelay_Resp and
+  Pdelay_Resp_Follow_Up: 802.1AS-2011 reserves the flag as TRUE (10.5.2.2.6, Table 10-6), and conformance testing
+  of that edition expects it on these messages (11.4.2). With minorVersionPTP 1 the flags are those of
+  802.1AS-2020, ptpTimescale on the Announce alone (10.6.2.2.8, Table 10-9).
 - **Announce without a path trace TLV:** SLAVE normally publishes no path, following IEEE 802.1AS-2020 10.3.9.23.
 
   `ptp gptp pathretain on` instead retains the previously published path. IEEE 802.1AS-2011 10.3.10.2.1 d) copies pathTrace only from a present TLV.
@@ -96,7 +101,8 @@ The unqualified pair applies at other speeds.
 
 - `make -C tests/linux check`: the transmit timestamp matcher, a negative
   measured link delay (-80, -1 and 0 ns) through the peer delay path, the
-  link delay floor, and two daemons over veth through a link drop.
+  link delay floor, the header flags of every message in either edition, and
+  two daemons over veth through a link drop.
 - `tests/conformance/run.sh`: the conformance suite. A Python tester plays
   grandmaster, peer, misbehaving peer and reverse-sync receiver against
   `flexptpd` in a network namespace, check by check. See

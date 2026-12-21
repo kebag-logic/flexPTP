@@ -38,6 +38,10 @@ static void put_be32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
+bool ptp_gptp_timescale_flag(void) {
+    return ptp_gptp_profile_is_gptp() && (S.gptp.minorVersion == 0);
+}
+
 void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t length, uint8_t domain, uint16_t seq, int8_t logInterval) {
     memset(pHeader, 0, sizeof(PtpHeader));
 
@@ -45,6 +49,7 @@ void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t leng
     pHeader->transportSpecific = PTP_TSPEC_GPTP_8021AS;
     pHeader->versionPTP = 2;
     pHeader->minorVersionPTP = S.gptp.minorVersion;
+    pHeader->flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
     pHeader->messageLength = length;
     pHeader->domainNumber = domain;
 

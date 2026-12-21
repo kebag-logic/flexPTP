@@ -46,6 +46,7 @@ UNMODELLED = {
     "G2.6b": _NO_CEASE,
     "G2.6c": _NO_CEASE,
     "G3.8c": "no ptp gptp minorversion: its headers always carry minorVersionPTP 1",
+    "G3.8e": "no ptp gptp minorversion: its flags are always those of IEEE 802.1AS-2020",
     "G3.9d": "it logs no skew estimate, and the check needs one after the step",
     "G3.12b": "no ptp gptp pathretain: an Announce without a path trace TLV empties its trace",
     "G3.13a": _LATE_FOLLOW_UP,

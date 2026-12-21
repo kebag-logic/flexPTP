@@ -77,6 +77,7 @@ void ptp_send_pdelay_resp_follow_up(const RawPtpMessage *pMsg) {
     // modify header fields
     header.messageType = PTP_MT_PDelay_Resp_Follow_Up; // change message type
     ptp_clear_flags(&header.flags);                    // clear flags
+    header.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
     header.messageLength = PTP_PCKT_SIZE_PDELAY_RESP_FOLLOW_UP;
     header.minorVersionPTP = S.gptp.enabled ? S.gptp.minorVersion : 0;
 
@@ -123,6 +124,7 @@ void ptp_send_pdelay_resp(const RawPtpMessage *pMsg) {
     header.messageType = PTP_MT_PDelay_Resp; // change message type
     ptp_clear_flags(&header.flags);          // set flags
     header.flags.PTP_TWO_STEP = true;
+    header.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
     header.sourcePortID = PTP_PORT_ID;                // set source port number
     header.logMessagePeriod = 0x7F;                   // see standard...
     header.messageLength = PTP_PCKT_SIZE_PDELAY_RESP; // set appropriate size

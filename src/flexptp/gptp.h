@@ -279,6 +279,17 @@ void ptp_gptp_rsync_send(void);
 void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t length, uint8_t domain, uint16_t seq, int8_t logInterval);
 
 /**
+ * The ptpTimescale flag of the Sync, Follow_Up, Pdelay_Req, Pdelay_Resp and Pdelay_Resp_Follow_Up this port sends
+ * (the Announce sets its own). TRUE in a profile on IEEE 802.1AS-2011, the one that sends minorVersionPTP 0
+ * (gptp_settings.h): there the flag is reserved as TRUE (10.5.2.2.6, Table 10-6), and conformance testing of that
+ * edition expects it on these messages too (11.4.2). FALSE on IEEE 802.1AS-2020, which defines it for the Announce
+ * alone (10.6.2.2.8, Table 10-9).
+ *
+ * @return true to set the flag
+ */
+bool ptp_gptp_timescale_flag(void);
+
+/**
  * Find a TLV in a message.
  *
  * @param pData the message

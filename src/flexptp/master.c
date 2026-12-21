@@ -84,7 +84,7 @@ static void ptp_init_sync_header() {
     syncHeader.versionPTP = 2;
     syncHeader.domainNumber = S.profile.domainNumber;
     syncHeader.flags.PTP_TWO_STEP = true;
-    // syncHeader.flags.PTP_TIMESCALE = false;
+    syncHeader.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
     syncHeader.correction_ns = 0;
     syncHeader.correction_subns = 0;
 
@@ -166,9 +166,11 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
     header.messageLength = followUp.size;
     header.control = PTP_CON_Follow_Up;
 
-    // 802.1AS: the Sync's twoStepFlag is not the Follow_Up's, whose flags are all FALSE (11.4.2.3, Table 11-4)
+    // 802.1AS: the Sync's twoStepFlag is not the Follow_Up's, whose flags are FALSE (11.4.2.3, Table 11-4), but for
+    // ptpTimescale on 802.1AS-2011 (ptp_gptp_timescale_flag())
     if (ptp_gptp_profile_is_gptp()) {
         ptp_clear_flags(&header.flags);
+        header.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
     }
 
     // write fields

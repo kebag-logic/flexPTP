@@ -81,7 +81,8 @@ bool ptp_gptp_get_gm_capable(void);
 /**
  * Set the minorVersionPTP of every message sent: 1, as IEEE 802.1AS-2020 10.6.2.2.3 asks (the default), or 0, for a
  * profile built on IEEE 802.1AS-2011, where that nibble is reserved and sent as 0 (10.5.1, 11.4.1, Table 10-4),
- * as Milan v1.2 4.2.6 is. Receivers of either edition ignore it.
+ * as Milan v1.2 4.2.6 is. Receivers of either edition ignore it. With 0 the Sync, Follow_Up and peer delay messages
+ * also carry ptpTimescale, as 802.1AS-2011 has it (ptp_gptp_timescale_flag()).
  *
  * @param minor 0 or 1
  * @return false, and nothing changed, for another value
