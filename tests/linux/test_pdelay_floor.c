@@ -80,9 +80,9 @@ uint32_t ptp_gptp_log_to_ticks(int8_t logInterval) {
     return 1;
 }
 
-uint32_t ptp_gptp_log_to_us(int8_t logInterval) {
+int64_t ptp_gptp_log_to_ns(int8_t logInterval) {
     (void)logInterval;
-    return 1000000;
+    return 1000000000;
 }
 
 // the monotonic clock: a whole interval and more passes between two readings, so no request is held

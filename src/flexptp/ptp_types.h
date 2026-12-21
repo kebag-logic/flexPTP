@@ -563,8 +563,11 @@ typedef struct {
 
     // ---- scheduling ----
     uint32_t tmr;          ///< ticks since the last request
-    int64_t sentNs;        ///< when the last request was sent (ns, ptp_monotonic_ns())
+    int64_t sentNs;        ///< when the last request was sent (ns, ptp_monotonic_ns()): its egress report, else its enqueue
+    bool left;             ///< the egress of the last request has been reported
+    bool sentAny;          ///< a request has been sent in this run (sentNs holds, also after a reset)
     bool held;             ///< the next request is due on the ticks, but its interval has not passed yet
+    bool unsent;           ///< the transmit queue refused the next request: its window before is closed
 
     // ---- neighborRateRatio ----
     PtpGptpRatePoint ratePts[PTP_GPTP_NRR_WINDOW + 1]; ///< ring of the latest (t3, t4) pairs
