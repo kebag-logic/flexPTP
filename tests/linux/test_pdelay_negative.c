@@ -374,6 +374,69 @@ static void test_response_deadline(void) {
 }
 
 /**
+ * A request sent at t1: its sequenceId.
+ */
+static uint16_t request(TimestampI t1) {
+    ptp_gptp_pdelay_tick();
+
+    PtpHeader req;
+    ptp_extract_header(&req, sSent.data);
+
+    RawPtpMessage tx = sSent;
+    tx.ts = t1;
+    tx.pTxCb(&tx);
+
+    return req.sequenceID;
+}
+
+/**
+ * The neighbour's answer to request `seq` sent at t1, received `age` after it: its clock is 4000 s ahead of ours at
+ * the same rate, and the link has no delay.
+ */
+static void answer(RawPtpMessage *resp, RawPtpMessage *fu, uint16_t seq, TimestampI t1, int64_t age) {
+    TimestampI t2 = plus(t1, 4000 * 1000000000ll);
+    peer_msg(resp, PTP_MT_PDelay_Resp, seq, t2, 0, plus(t1, age));
+    peer_msg(fu, PTP_MT_PDelay_Resp_Follow_Up, seq, plus(t2, age), 0, zeroTs);
+}
+
+/**
+ * A reset of the port between a request and its answer (the link went down and came back): the next request does
+ * not take the sequenceId of the one before the reset (IEEE 802.1AS-2020 11.2.19.3: the sequenceId is set anew when
+ * the state machine starts over, not back to a fixed value), so that answer, and that request's egress timestamp,
+ * belong to no open exchange.
+ */
+static void test_reset_stale_answer(void) {
+    start();
+    S.gptp.pdelay2011 = true;
+
+    TimestampI t1 = ts(1000, 0);
+    uint16_t before = request(t1);
+    RawPtpMessage oldTx = sSent;
+    oldTx.ts = t1;
+
+    RawPtpMessage resp, fu;
+    answer(&resp, &fu, before, t1, 400000000);
+
+    // the reset, and the next request 250 ms after the first
+    ptp_gptp_pdelay_reset();
+    TimestampI t1b = plus(t1, 250000000);
+    uint16_t after = request(t1b);
+    CHECK(after == (uint16_t)(before + 1), "reset: the sequenceId runs on, %u then %u", before, after);
+
+    rx(&resp);
+    rx(&fu);
+    oldTx.pTxCb(&oldTx);
+    CHECK(PD.inFlight && !PD.haveResp && !PD.delayValid && !PD.asCapable && nsI(&PD.t1) == nsI(&t1b),
+          "reset: the answer to the request before it completes nothing (meanLinkDelay %" PRId64 " ns)",
+          PD.meanLinkDelay);
+
+    answer(&resp, &fu, after, t1b, 1000);
+    rx(&resp);
+    rx(&fu);
+    CHECK(!PD.inFlight && PD.delayValid && PD.meanLinkDelay == 0, "reset: the new request's own answer completes it");
+}
+
+/**
  * The exchanges kept for the rate reported on taking over: each two-step one with its Pdelay_Resp_Follow_Up's
  * correctionField, fractional ns included; and they start over on an exchange that gives no rate (neighbour rate
  * ratio not computed, a one-step responder) and when the neighbour is lost.
@@ -437,6 +500,7 @@ int main(void) {
     test_median_of_signed_samples();
     test_judge();
     test_response_deadline();
+    test_reset_stale_answer();
     test_takeover_feed();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);

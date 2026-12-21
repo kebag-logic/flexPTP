@@ -302,7 +302,14 @@ static void pdelay_send_req(void) {
 // ---- interface ----
 
 void ptp_gptp_pdelay_reset(void) {
+    // The sequenceId runs on across the reset (IEEE 802.1AS-2020 11.2.19.3 sets it anew when the state machine
+    // starts over, not back to a fixed value): an answer to a request from before the reset, or that request's
+    // egress timestamp, then names an older request and completes nothing.
+    uint16_t seq = PD.seq;
+
     memset(&PD, 0, sizeof(PD));
+
+    PD.seq = seq;
 
     PD.nrr = 1.0;
 
