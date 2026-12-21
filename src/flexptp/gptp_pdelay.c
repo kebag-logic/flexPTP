@@ -593,8 +593,9 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
         return;
     }
 
-    // nothing asked since the reset: an answer to the last request before it, whose sequenceId the port still holds
-    if (!PD.requested) {
+    // nothing asked since the reset: an answer to the last request before it, whose sequenceId the port still holds;
+    // or the request did not go, and the port holds the sequenceId of the one before, whose window is closed
+    if (!PD.requested || PD.unsent) {
         return;
     }
 
