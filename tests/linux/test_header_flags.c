@@ -8,7 +8,8 @@
 // nothing else changes; on IEEE 802.1AS-2020 (minorVersionPTP 1) the flags are
 // those sent before, ptpTimescale on the Announce alone. The reverse sync's
 // Sync and Follow_Up follow the edition too; an IEEE 1588 profile is left as
-// it was.
+// it was. A change of edition on a running port reaches the next message sent,
+// and a Follow_Up carries the edition of its Sync or Pdelay_Resp.
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -254,9 +255,95 @@ static void test_ieee1588(void) {
     }
 }
 
+static void check_pair(unsigned i, const char *first, const RawPtpMessage *a, const char *second,
+                       const RawPtpMessage *b, uint8_t ed, uint16_t twoStep) {
+    uint16_t want = (uint16_t)(twoStep | (ed == 0 ? 0x0008 : 0));
+
+    CHECK(a->data[1] == (uint8_t)((ed << 4) | 2) && flags_of(a) == want,
+          "live %u: %s minorVersionPTP %u flags 0x%04x (want %u, 0x%04x)", i, first, a->data[1] >> 4,
+          flags_of(a), ed, want);
+    CHECK(b->data[1] == a->data[1] && flags_of(b) == (flags_of(a) & 0x0008) &&
+              b->data[30] == a->data[30] && b->data[31] == a->data[31],
+          "live %u: %s minorVersionPTP %u flags 0x%04x, the edition of its %s (sequenceId %u)",
+          i, second, b->data[1] >> 4, flags_of(b), first,
+          (unsigned)((a->data[30] << 8) | a->data[31]));
+}
+
+/**
+ * A running port, the edition changed between messages and between each Sync or Pdelay_Resp and its Follow_Up,
+ * with no reset: every message carries the edition set when it is sent, and a Follow_Up that of its Sync or
+ * Pdelay_Resp.
+ */
+static void test_live_switch(void) {
+    static const uint8_t EDITIONS[] = {0, 1, 1, 0, 1, 0, 0};
+    unsigned n;
+
+    start(true, 0);
+    ptp_master_init();
+
+    S.gptp.rsync.enabled = true;
+    S.gptp.rsync.domain = 1;
+    S.gptp.rsync.ratePct = 90;
+    ptp_gptp_rsync_update();
+
+    n = sSentN;
+    ptp_gptp_pdelay_reset();
+    ptp_gptp_pdelay_tick();
+    RawPtpMessage req = last_sent(n, "Pdelay_Req");
+    memcpy(req.data + 20, (const uint8_t[8]){0x02, 0, 0, 0, 0, 0, 0, 0xfe}, 8);
+    req.ts = (TimestampI){1000, 2};
+
+    for (unsigned i = 0; i < sizeof(EDITIONS) / sizeof(EDITIONS[0]); i++) {
+        sSentN = 0;
+        uint8_t ed = EDITIONS[i];
+        uint8_t other = !ed;
+
+        S.gptp.minorVersion = ed;
+
+        n = sSentN;
+        ptp_send_announce_message();
+        RawPtpMessage an = last_sent(n, "Announce");
+        CHECK(an.data[1] == (uint8_t)((ed << 4) | 2) && (flags_of(&an) & 0x0008),
+              "live %u: Announce minorVersionPTP %u, flags 0x%04x", i, an.data[1] >> 4, flags_of(&an));
+
+        n = sSentN;
+        ptp_send_sync_message();
+        RawPtpMessage sy = last_sent(n, "Sync");
+        S.gptp.minorVersion = other;  // the setting changes between the Sync and its Follow_Up
+        sy.ts = (TimestampI){1000, 1};
+        n = sSentN;
+        sy.pTxCb(&sy);
+        RawPtpMessage fu = last_sent(n, "Follow_Up");
+        check_pair(i, "Sync", &sy, "Follow_Up", &fu, ed, 0x0200);
+        S.gptp.minorVersion = ed;
+
+        n = sSentN;
+        ptp_send_pdelay_resp(&req);
+        RawPtpMessage rs = last_sent(n, "Pdelay_Resp");
+        S.gptp.minorVersion = other;
+        rs.ts = (TimestampI){1000, 3};
+        n = sSentN;
+        ptp_send_pdelay_resp_follow_up(&rs);
+        RawPtpMessage rfu = last_sent(n, "Pdelay_Resp_Follow_Up");
+        check_pair(i, "Pdelay_Resp", &rs, "Pdelay_Resp_Follow_Up", &rfu, ed, 0x0200);
+        S.gptp.minorVersion = ed;
+
+        n = sSentN;
+        ptp_gptp_rsync_send();
+        RawPtpMessage rsy = last_sent(n, "reverse Sync");
+        S.gptp.minorVersion = other;
+        rsy.ts = (TimestampI){1000, 4};
+        n = sSentN;
+        rsy.pTxCb(&rsy);
+        RawPtpMessage rfu2 = last_sent(n, "reverse Follow_Up");
+        check_pair(i, "reverse Sync", &rsy, "reverse Follow_Up", &rfu2, ed, 0x0200);
+    }
+}
+
 int main(void) {
     test_editions();
     test_ieee1588();
+    test_live_switch();
 
     printf("test_header_flags: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 

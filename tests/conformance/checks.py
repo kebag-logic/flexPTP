@@ -1919,6 +1919,51 @@ def g3_header_quality(ctx: Context) -> list:
     return out
 
 
+LIVE_EDITION_SETTLE_S = 0.5      # the line read and applied, and the Sync then in flight followed up
+
+
+def g3_live_edition(ctx: Context) -> list:
+    """G3.8f the edition changed on a running grandmaster ("ptp gptp minorversion" typed on its terminal, no reset):
+    from then on every message carries the new edition, its minorVersionPTP and the flags of HEADER_FLAGS, and each
+    Follow_Up the edition of its Sync."""
+    ctx.responder()
+    dut = ctx.dut(tty=True)
+
+    if wait_master(dut) is None:
+        return [("G3.8f", False, "never MASTER alone: %r" % dut.status())]
+
+    dut_id = dut.identity()
+    bad, pairs, frames = [], 0, 0
+
+    for minor in (0, 1, 0):
+        dut.cli("ptp gptp minorversion %d" % minor)
+        time.sleep(LIVE_EDITION_SETTLE_S)
+        caps = _dut_messages(ctx, dut, dut_id, 3.0)
+        frames += len(caps)
+        want = (minor << 4) | 2
+
+        bad += ["to %d: %s 0x%02x" % (minor, k, v) for k, vs in sorted(_header_octets(caps).items())
+                for v in sorted(vs) if v != want]
+        bad += ["to %d: %s flags 0x%04x" % (minor, k, v) for k, vs in sorted(_header_flags(caps).items())
+                if k in HEADER_FLAGS[minor] for v in sorted(vs) if v != HEADER_FLAGS[minor][k]]
+
+        syncs = {c.msg.hdr.seq: c.msg.hdr for c in caps if c.msg.hdr.msg_type == gptp.SYNC}
+        for c in caps:
+            f = c.msg.hdr
+            s = syncs.get(f.seq) if f.msg_type == gptp.FOLLOW_UP else None
+            if s is not None:
+                pairs += 1
+                if (f.minor_version, f.flags & gptp.FLAG_PTP_TIMESCALE) != (s.minor_version,
+                                                                         s.flags & gptp.FLAG_PTP_TIMESCALE):
+                    bad.append("to %d: Follow_Up %d minor %d, its Sync's %d" % (minor, f.seq, f.minor_version,
+                                                                              s.minor_version))
+
+    dut.stop()
+    return [("G3.8f", frames > 0 and pairs > 0 and not bad, "minorversion 0, 1, 0 typed live: %d messages, %d "
+             "Sync/Follow_Up pairs; %s" % (frames, pairs, "every one in the edition set" if not bad else
+                                          "%d not: %s" % (len(bad), ", ".join(sorted(set(bad))[:8]))))]
+
+
 def _rates(ctx: Context, dut_id: bytes, seconds: float) -> dict:
     t0 = now_ns()
     time.sleep(seconds)
@@ -2180,6 +2225,7 @@ CHECKS = [
     ("g3-grandmaster", g3_grandmaster),
     ("g3-mean-intervals", g3_mean_intervals),
     ("g3-header-quality", g3_header_quality),
+    ("g3-live-edition", g3_live_edition),
     ("g3-gm-timescale", g3_gm_timescale),
     ("g3-isolated-clock", g3_isolated_clock),
     ("g3-isolated-time-base", g3_isolated_time_base),

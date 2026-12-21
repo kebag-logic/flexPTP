@@ -110,6 +110,10 @@ static void rsync_sync_sent(const RawPtpMessage *pMsg) {
                          syncHeader.sequenceID,
                          syncHeader.logMessagePeriod);
 
+    // the edition is the Sync's, even when the setting changed since it was sent
+    h.minorVersionPTP = pMsg->data[1] >> 4;
+    h.flags.PTP_TIMESCALE = syncHeader.flags.PTP_TIMESCALE;
+
     RawPtpMessage fu;
     memset(&fu, 0, sizeof(fu));
 

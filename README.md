@@ -75,6 +75,9 @@ The unqualified pair applies at other speeds.
   Pdelay_Resp_Follow_Up: 802.1AS-2011 reserves the flag as TRUE (10.5.2.2.6, Table 10-6), and conformance testing
   of that edition expects it on these messages (11.4.2). With minorVersionPTP 1 the flags are those of
   802.1AS-2020, ptpTimescale on the Announce alone (10.6.2.2.8, Table 10-9).
+
+  The setting may change while the port runs: each message takes the edition set when it is sent, and a
+  Follow_Up or Pdelay_Resp_Follow_Up the edition of its Sync or Pdelay_Resp.
 - **Announce without a path trace TLV:** SLAVE normally publishes no path, following IEEE 802.1AS-2020 10.3.9.23.
 
   `ptp gptp pathretain on` instead retains the previously published path. IEEE 802.1AS-2011 10.3.10.2.1 d) copies pathTrace only from a present TLV.

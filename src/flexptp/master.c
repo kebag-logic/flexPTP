@@ -115,8 +115,9 @@ static void ptp_init_follow_up_message() {
 }
 
 static void ptp_send_announce_message() {
-    // set sequence ID
+    // set sequence ID and the edition as set now
     announceHeader.sequenceID = S.master.messaging.announceSequenceID++;
+    announceHeader.minorVersionPTP = minor_version();
     announceHeader.transportSpecific = S.profile.transportSpecific;
 
     // 802.1AS: a path trace TLV of the grandmaster, us (IEEE 802.1AS-2020 10.6.3.3)
@@ -159,18 +160,19 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
     ptp_extract_header(&header, pMsg->data);
     TimestampI t1 = pMsg->ts;
 
-    // modify header fields
-    header.minorVersionPTP = minor_version();
+    // modify header fields: the edition is the Sync's, even when the setting changed since it was sent
+    bool timescale = header.flags.PTP_TIMESCALE;
+    header.minorVersionPTP = pMsg->data[1] >> 4;
     header.transportSpecific = S.profile.transportSpecific;
     header.messageType = PTP_MT_Follow_Up;
     header.messageLength = followUp.size;
     header.control = PTP_CON_Follow_Up;
 
     // 802.1AS: the Sync's twoStepFlag is not the Follow_Up's, whose flags are FALSE (11.4.2.3, Table 11-4), but for
-    // ptpTimescale on 802.1AS-2011 (ptp_gptp_timescale_flag())
+    // ptpTimescale on 802.1AS-2011, as on the Sync
     if (ptp_gptp_profile_is_gptp()) {
         ptp_clear_flags(&header.flags);
-        header.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
+        header.flags.PTP_TIMESCALE = timescale;
     }
 
     // write fields
@@ -198,8 +200,10 @@ static void ptp_send_follow_up(const RawPtpMessage *pMsg) {
 }
 
 static void ptp_send_sync_message() {
-    // set sequence ID
+    // set sequence ID and the edition as set now (ptp gptp minorversion may change it at any time)
     syncHeader.sequenceID = S.master.messaging.syncSequenceID++;
+    syncHeader.minorVersionPTP = minor_version();
+    syncHeader.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
 
     // fill-in fields
     ptp_construct_binary_header(sync_.data, &syncHeader); // insert header

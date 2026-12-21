@@ -74,12 +74,13 @@ void ptp_send_pdelay_resp_follow_up(const RawPtpMessage *pMsg) {
     ptp_extract_header(&header, pMsg->data);
     TimestampI t3 = pMsg->ts;
 
-    // modify header fields
+    // modify header fields: the edition is the Pdelay_Resp's, even when the setting changed since it was sent
+    bool timescale = header.flags.PTP_TIMESCALE;
     header.messageType = PTP_MT_PDelay_Resp_Follow_Up; // change message type
     ptp_clear_flags(&header.flags);                    // clear flags
-    header.flags.PTP_TIMESCALE = ptp_gptp_timescale_flag();
+    header.flags.PTP_TIMESCALE = timescale;
     header.messageLength = PTP_PCKT_SIZE_PDELAY_RESP_FOLLOW_UP;
-    header.minorVersionPTP = S.gptp.enabled ? S.gptp.minorVersion : 0;
+    header.minorVersionPTP = pMsg->data[1] >> 4;
 
     // write fields
     ptp_construct_binary_header(pdelRespFUpMsg.data, &header); // HEADER

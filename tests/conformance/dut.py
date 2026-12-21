@@ -11,6 +11,7 @@ error against the tester. The status block is /dev/shm/NAME.
 """
 
 import os
+import pty
 import re
 import signal
 import subprocess
@@ -37,7 +38,7 @@ class Dut:
     def __init__(self, binary: str, ifname: str, workdir: str, *, name: str = "dut",
                  config: Optional[list] = None, sw: bool = True, offset_ns: int = 0,
                  drift_ppb: int = 0, prio: Optional[int] = None, verbose: bool = True,
-                 extra_args: Optional[list] = None):
+                 extra_args: Optional[list] = None, tty: bool = False):
         self.binary = binary
         self.ifname = ifname
         self.workdir = workdir
@@ -50,6 +51,8 @@ class Dut:
         self.prio = prio
         self.verbose = verbose
         self.extra_args = extra_args or []
+        self.tty = tty                   # a terminal as stdin: the daemon's interactive CLI, typed into by cli()
+        self._tty_fd: Optional[int] = None
 
         self.shm_name = "flexptpd-conf-%d-%s" % (os.getpid(), name)
         self.log_path = os.path.join(workdir, name + ".log")
@@ -86,13 +89,20 @@ class Dut:
             f.write("\n".join(self.config) + "\n")
 
         self.log = open(self.log_path, "w")
+        stdin = subprocess.DEVNULL
+
+        if self.tty:
+            self._tty_fd, stdin = pty.openpty()
 
         self.proc = subprocess.Popen(
             self.argv(),
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=self.log,
             stderr=subprocess.STDOUT,
         )
+
+        if self.tty:
+            os.close(stdin)
 
         self._follower = threading.Thread(target=self._follow, daemon=True)
         self._follower.start()
@@ -142,6 +152,10 @@ class Dut:
         self.reader.close()
         self.log.close()
 
+        if self._tty_fd is not None:
+            os.close(self._tty_fd)
+            self._tty_fd = None
+
         shm = "/dev/shm/" + self.shm_name
         if os.path.exists(shm):
             try:
@@ -150,6 +164,13 @@ class Dut:
                 pass
 
         return took
+
+    def cli(self, line: str) -> None:
+        """A command line typed on the daemon's terminal (tty=True)."""
+        if self._tty_fd is None:
+            raise DutError("no terminal: start the DUT with tty=True")
+
+        os.write(self._tty_fd, (line + "\n").encode())
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
