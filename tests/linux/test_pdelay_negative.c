@@ -371,6 +371,18 @@ static void test_response_deadline(void) {
     exchange(1000, 1000, 0, 0);
     CHECK(exchange(900000000, 900000000, 0, 0) && PD.asCapable,
           "deadline: without the policy a response 900 ms after its request completes");
+
+    // an interval no port is given: the limit stays a number of nanoseconds, the longest one taken
+    static const int8_t beyond[] = {35, 127};
+    for (size_t i = 0; i < sizeof(beyond) / sizeof(beyond[0]); i++) {
+        start();
+        S.gptp.pdelay2011 = true;
+        S.gptp.logPdelay = beyond[i];
+        bool done = exchange(3600000000000ll, 3600000000000ll, 0, 0);
+        done = exchange(3600000000000ll, 3600000000000ll, 0, 0) && done;
+        CHECK(done && PD.asCapable, "deadline: logPdelay %d, a response an hour after its request completes",
+              beyond[i]);
+    }
 }
 
 /**

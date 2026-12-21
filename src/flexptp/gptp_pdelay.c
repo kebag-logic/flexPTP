@@ -30,6 +30,7 @@
 #define NRR_MAX_DEVIATION (1e-3) ///< a ratio further than 1000 ppm from 1 is a step or an outlier, not a rate
 #define RATE_RING_LEN (PTP_GPTP_NRR_WINDOW + 1)
 #define PDELAY_RESPONSE_LIMIT_MIN_NS (15006181) ///< the Milan response policy never asks for less: the responder's 15 ms, round trip and clock tolerance
+#define PDELAY_RESPONSE_LIMIT_LOG_MAX (32) ///< the longest interval the limit follows: half of it in ns still fits int64
 #define PDELAY_CEASE_RUN (3)          ///< successive requests answered by two clocks that cease the requests
 
 // The 2011 profile uses RESET from Figure 11-8, including both corrigenda.
@@ -53,7 +54,9 @@ static bool pdelay_2011(void) {
  * lost in a row.
  */
 static int64_t pdelay_response_limit_ns(void) {
-    int64_t half = (int64_t)ldexp(500e6, S.gptp.logPdelay);
+    // an interval beyond any a port is given is capped, so that the conversion below is defined for every value
+    int log = (S.gptp.logPdelay > PDELAY_RESPONSE_LIMIT_LOG_MAX) ? PDELAY_RESPONSE_LIMIT_LOG_MAX : S.gptp.logPdelay;
+    int64_t half = (int64_t)ldexp(500e6, log);
 
     return (half > PDELAY_RESPONSE_LIMIT_MIN_NS) ? half : PDELAY_RESPONSE_LIMIT_MIN_NS;
 }
