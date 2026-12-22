@@ -901,8 +901,8 @@ static void schedule_end(void) {
 /**
  * The interval runs from the actual send. A request that the task, preempted, hands to the queue 850 us after it took
  * the clock, and that leaves 30 us later: the next is held to a whole interval after its egress timestamp came back.
- * One whose egress is never reported may still be in the queue until its message's time to live runs out: the next
- * waits that too.
+ * One whose egress is never reported may still be in the queue until its message's time to live runs out, and may
+ * have gone just before: the interval runs from that expiry, with the margin for an egress nobody saw.
  */
 static void test_interval_from_the_send(void) {
     for (int milan = 0; milan < 2; milan++) {
@@ -921,15 +921,16 @@ static void test_interval_from_the_send(void) {
               "from the send, %s: the request 880 us late in the queue holds the next to its egress + 1 s", profile);
 
         schedule_start(milan, 0);
-        int64_t queued = sSentAtNs;
         int64_t ttl = (FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2) * TICK_NS;
+        int64_t expired = 10 * INTERVAL_NS + ttl; // the heartbeat after the one that releases the message
 
         before = sSentN;
         schedule_ticks();
-        CHECK(sSentN == before && PD.held && sTimerAtNs == queued + INTERVAL_NS + ttl,
-              "from the send, %s: no egress reported, the next waits its time to live in the queue too", profile);
+        CHECK(sSentN == before && PD.held && sTimerAtNs == expired + INTERVAL_NS + ttl,
+              "from the send, %s: no egress reported, the next waits for its message to expire, then an interval and "
+              "the margin", profile);
 
-        sMonoNs = queued + INTERVAL_NS + ttl;
+        sMonoNs = expired + INTERVAL_NS + ttl;
         ptp_gptp_pdelay_timer();
         CHECK(sSentN == before + 1, "from the send, %s: then it goes", profile);
 

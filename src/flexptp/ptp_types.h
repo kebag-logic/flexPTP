@@ -563,7 +563,8 @@ typedef struct {
 
     // ---- scheduling ----
     uint32_t tmr;          ///< ticks since the last request
-    int64_t sentNs;        ///< when the last request was sent (ns, ptp_monotonic_ns()): its egress report, else the report of its timestamp lost, else its enqueue
+    int64_t sentNs;        ///< when the last request was sent (ns, ptp_monotonic_ns()): its egress report, else the
+                           ///< report of its timestamp lost, else the expiry of its message, else its enqueue
     bool left;             ///< the egress of the last request has been reported
     uint8_t queuedTicks;   ///< ticks the last request's message has been in the transmit buffer unreported; UINT8_MAX once reported
     bool sentAny;          ///< a request has been sent in this run (sentNs holds, also after a reset)

@@ -489,10 +489,17 @@ static bool pdelay_cease_close(void) {
 
 static void pdelay_due(void);
 
+// queuedTicks counts up to the expiry of a message, and past it
+_Static_assert(FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2 < UINT8_MAX - 1, "the time to live does not fit queuedTicks");
+
 void ptp_gptp_pdelay_tick(void) {
-    // the last request's message ages in the transmit buffer (msgb_tick(), after this)
+    // the last request's message ages in the transmit buffer (msgb_tick(), after this). Expired with no report, it
+    // will not be sent any more: whatever of it went, went before now, and the interval runs from here
     if (PD.queuedTicks < UINT8_MAX - 1) {
         PD.queuedTicks++;
+        if (PD.queuedTicks == FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2) {
+            PD.sentNs = ptp_monotonic_ns();
+        }
     }
 
     if (!S.gptp.linkUp || S.gptp.pdelayStopped) {
