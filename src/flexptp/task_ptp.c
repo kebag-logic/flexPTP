@@ -996,10 +996,15 @@ fifo_pop(&sNotificationFIFO, &notification);
                     ptp_gptp_pdelay_req_lost(pRawMsg, sent);
                 }
                 msgb_free(&sRawTxMsgBuf, pRawMsg);
-                S.stats.drop_cntrs.txts++;
+                if (sent) {
+                    S.stats.drop_cntrs.txts++;
+                } else {
+                    S.stats.drop_cntrs.tx++;
+                }
 
                 CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-                CLILOG(S.logging.info, "%s (%u), message released.\n", sent ? "Transmit timestamp lost" : "Message not sent", ts.uid);
+                CLILOG(S.logging.info, "%s (%u), message released.\n", sent ? "Transmit timestamp lost" : "Message not sent",
+                       ts.uid);
             } else if (pRawMsg != NULL) {
                 // insert the timestamp, moved from where it was taken to the reference plane
                 pRawMsg->ts.sec = ts.seconds;
