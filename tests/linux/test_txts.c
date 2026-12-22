@@ -229,6 +229,38 @@ static void test_removed(void) {
     CHECK(removed && !matched, "not sent: a removed message matches nothing");
 }
 
+static void test_deadline_once_sent(void) {
+    TxtsTable t;
+    txts_init(&t);
+
+    uint8_t a[64];
+    uint8_t b[64];
+    size_t la = make_ptp(a, 0x2, 0, 5, 0);
+    size_t lb = make_ptp(b, 0x2, 0, 6, 0);
+
+    bool ev;
+    uint32_t evUid;
+    txts_add(&t, 5, a, la, TXTS_NO_DEADLINE, &evUid, &ev);
+
+    int64_t d = 0;
+    uint32_t uids[4];
+    bool any = txts_next_deadline(&t, &d);
+    int n = txts_expire(&t, INT64_MAX - 1, uids, 4);
+    CHECK(!any && (n == 0), "not handed on yet: no deadline, nothing expires");
+
+    bool set = txts_set_deadline(&t, 5, 300);
+    any = txts_next_deadline(&t, &d);
+    n = txts_expire(&t, 300, uids, 4);
+    CHECK(set && any && (d == 300) && (n == 1) && (uids[0] == 5), "handed on: its deadline runs, then it expires");
+
+    // its timestamp comes before the deadline is set: nothing left to set it on
+    txts_add(&t, 6, b, lb, TXTS_NO_DEADLINE, &evUid, &ev);
+    uint8_t f[128];
+    uint32_t uid = 0;
+    bool matched = txts_match(&t, f, make_eth(f, b, lb, 0), &uid) && (uid == 6);
+    CHECK(matched && !txts_set_deadline(&t, 6, 400), "a timestamp before the deadline: matched, no deadline left to set");
+}
+
 static void test_same_key_fifo(void) {
     TxtsTable t;
     txts_init(&t);
@@ -334,6 +366,7 @@ int main(void) {
     test_late_after_timeout();
     test_lost();
     test_removed();
+    test_deadline_once_sent();
     test_same_key_fifo();
     test_pdelay_resp_requesters();
     test_full_table();

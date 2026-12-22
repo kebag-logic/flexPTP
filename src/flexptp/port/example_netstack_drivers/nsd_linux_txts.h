@@ -61,6 +61,8 @@ typedef struct {
  */
 void txts_init(TxtsTable *pTable);
 
+#define TXTS_NO_DEADLINE INT64_MAX ///< the deadline of a message not handed on yet: it does not expire
+
 /**
  * Register a message before sending it.
  *
@@ -71,7 +73,7 @@ void txts_init(TxtsTable *pTable);
  * @param uid message UID
  * @param pPtp the PTP message (from its header on)
  * @param len its length
- * @param deadline_ns time by which its timestamp must have arrived
+ * @param deadline_ns time by which its timestamp must have arrived, or TXTS_NO_DEADLINE
  * @param pEvictedUid set to the UID of an evicted message
  * @param pEvicted set to true if a message was evicted
  * @return false if the message is too short to carry a key (nothing registered)
@@ -104,6 +106,16 @@ bool txts_find_ptp_in_frame(const uint8_t *pFrame, size_t len, const uint8_t **p
 bool txts_match(TxtsTable *pTable, const uint8_t *pFrame, size_t len, uint32_t *pUid);
 
 /**
+ * Set the deadline of a waiting message (it has been handed on).
+ *
+ * @param pTable table
+ * @param uid message UID
+ * @param deadline_ns time by which its timestamp must have arrived
+ * @return true if it was waiting
+ */
+bool txts_set_deadline(TxtsTable *pTable, uint32_t uid, int64_t deadline_ns);
+
+/**
  * Remove a message by its UID (it was not sent after all).
  *
  * @param pTable table
@@ -134,7 +146,7 @@ int txts_expire(TxtsTable *pTable, int64_t now_ns, uint32_t *pUids, int maxUids)
 int txts_flush(TxtsTable *pTable, uint32_t *pUids, int maxUids);
 
 /**
- * The earliest deadline in the table.
+ * The earliest deadline in the table (TXTS_NO_DEADLINE counts as none).
  *
  * @param pTable table
  * @param pDeadline_ns set to the earliest deadline

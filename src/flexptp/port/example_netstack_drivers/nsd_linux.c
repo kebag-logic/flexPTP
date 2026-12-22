@@ -1214,14 +1214,15 @@ void ptp_nsd_transmit_msg(RawPtpMessage *pMsg, uint32_t uid) {
                    (mt == PTP_MT_PDelay_Resp_Follow_Up);
 
     // an event message waits for its timestamp: registered before it is
-    // sent, so that a fast timestamp cannot overtake the registration
+    // sent, so that a fast timestamp cannot overtake the registration; its
+    // timeout runs once it is sent, so that a slow send that fails is not
+    // reported lost before it is reported not sent
     if (event) {
-        int64_t deadline = clock_ns(CLOCK_MONOTONIC) + (int64_t)txts_timeout_ms * 1000000;
         uint32_t evictedUid = 0;
         bool evicted = false;
 
         pthread_mutex_lock(&txts_lock);
-        bool added = txts_add(&txts, uid, pMsg->data, pMsg->size, deadline, &evictedUid, &evicted);
+        bool added = txts_add(&txts, uid, pMsg->data, pMsg->size, TXTS_NO_DEADLINE, &evictedUid, &evicted);
         pthread_mutex_unlock(&txts_lock);
 
         if (evicted) {
@@ -1232,9 +1233,6 @@ void ptp_nsd_transmit_msg(RawPtpMessage *pMsg, uint32_t uid) {
             ptp_transmit_unsent(uid);
             return;
         }
-
-        // the thread recomputes its poll timeout
-        post_notification(NOTIF_WAKE);
     }
 
     // indicates if the transmission was successful
@@ -1274,7 +1272,16 @@ void ptp_nsd_transmit_msg(RawPtpMessage *pMsg, uint32_t uid) {
         pthread_mutex_unlock(&txts_lock);
 
         ptp_transmit_unsent(uid);
-    } else if (!event) {
+    } else if (event) {
+        int64_t deadline = clock_ns(CLOCK_MONOTONIC) + (int64_t)txts_timeout_ms * 1000000;
+
+        pthread_mutex_lock(&txts_lock);
+        txts_set_deadline(&txts, uid, deadline);
+        pthread_mutex_unlock(&txts_lock);
+
+        // the thread recomputes its poll timeout
+        post_notification(NOTIF_WAKE);
+    } else {
         if (send_ok) {
             ptp_transmit_timestamp_cb(uid, 0, 0);
         } else {

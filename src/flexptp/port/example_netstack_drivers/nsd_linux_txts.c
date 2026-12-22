@@ -216,6 +216,19 @@ bool txts_match(TxtsTable *pTable, const uint8_t *pFrame, size_t len, uint32_t *
     return true;
 }
 
+bool txts_set_deadline(TxtsTable *pTable, uint32_t uid, int64_t deadline_ns) {
+    for (int i = 0; i < TXTS_TABLE_SIZE; i++) {
+        TxtsEntry *pE = &pTable->e[i];
+
+        if (pE->used && (pE->uid == uid)) {
+            pE->deadline_ns = deadline_ns;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 bool txts_remove(TxtsTable *pTable, uint32_t uid) {
     for (int i = 0; i < TXTS_TABLE_SIZE; i++) {
         TxtsEntry *pE = &pTable->e[i];
@@ -269,7 +282,7 @@ bool txts_next_deadline(const TxtsTable *pTable, int64_t *pDeadline_ns) {
     for (int i = 0; i < TXTS_TABLE_SIZE; i++) {
         const TxtsEntry *pE = &pTable->e[i];
 
-        if (!pE->used) {
+        if (!pE->used || (pE->deadline_ns == TXTS_NO_DEADLINE)) {
             continue;
         }
 
