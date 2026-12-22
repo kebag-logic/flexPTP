@@ -566,10 +566,16 @@ typedef struct {
     int64_t sentNs;        ///< when the last request was sent (ns, ptp_monotonic_ns()): its egress report, else the
                            ///< report of its timestamp lost, else the expiry of its message, else its enqueue
     bool left;             ///< the egress of the last request has been reported
-    uint8_t queuedTicks;   ///< ticks the last request's message has been in the transmit buffer unreported; UINT8_MAX once reported
+    uint8_t queuedTicks;   ///< ticks the last request's message has been in the transmit buffer unreported;
+                           ///< UINT8_MAX once reported
     bool sentAny;          ///< a request has been sent in this run (sentNs holds, also after a reset)
     bool held;             ///< the next request is due on the ticks, but its interval has not passed yet
-    bool unsent;           ///< the next request did not go (the transmit queue or the network stack refused it): its window before is closed
+    bool unsent;           ///< the next request did not go (the transmit queue or the network stack refused it): its
+                           ///< window before is closed
+    uint32_t unsentTicks;  ///< ticks the next request has been going again for
+    int64_t sentBeforeNs;  ///< sentNs of the request before the last, should the last turn out not to have gone
+    bool leftBefore;       ///< left, of the request before the last
+    bool sentAnyBefore;    ///< sentAny, before the last request
 
     // ---- neighborRateRatio ----
     PtpGptpRatePoint ratePts[PTP_GPTP_NRR_WINDOW + 1]; ///< ring of the latest (t3, t4) pairs

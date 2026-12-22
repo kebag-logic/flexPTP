@@ -364,7 +364,9 @@ static bool pdelay_send_req(void) {
     PD.otherClock = false;
 
     // of the request before
+    int64_t sentNs = PD.sentNs;
     bool left = PD.left;
+    bool sentAny = PD.sentAny;
     uint8_t queuedTicks = PD.queuedTicks;
     PD.left = false;
     PD.queuedTicks = 0;
@@ -380,6 +382,11 @@ static bool pdelay_send_req(void) {
     }
 
     PD.requested = true;
+
+    // should the network stack refuse it after all, the interval runs on from the request before
+    PD.sentBeforeNs = sentNs;
+    PD.leftBefore = left;
+    PD.sentAnyBefore = sentAny;
 
     // the interval to the next request runs from here until its egress timestamp tells when it left
     if (!PD.left) {
@@ -408,7 +415,10 @@ void ptp_gptp_pdelay_req_lost(const RawPtpMessage *pMsg, bool sent) {
         return;
     }
 
-    // it never left: it goes again on the next tick, as when the queue refuses it
+    // it never left: it goes again on the next tick, as when the queue refuses it, held as the request before holds it
+    PD.sentNs = PD.sentBeforeNs;
+    PD.left = PD.leftBefore;
+    PD.sentAny = PD.sentAnyBefore;
     PD.inFlight = false;
     PD.seq--;
     PD.unsent = true;
@@ -433,6 +443,9 @@ void ptp_gptp_pdelay_reset(void) {
     bool sentAny = PD.sentAny;
     bool left = PD.left;
     uint8_t queuedTicks = PD.queuedTicks;
+    int64_t sentBeforeNs = PD.sentBeforeNs;
+    bool leftBefore = PD.leftBefore;
+    bool sentAnyBefore = PD.sentAnyBefore;
 
     memset(&PD, 0, sizeof(PD));
 
@@ -441,6 +454,9 @@ void ptp_gptp_pdelay_reset(void) {
     PD.sentAny = sentAny;
     PD.left = left;
     PD.queuedTicks = queuedTicks;
+    PD.sentBeforeNs = sentBeforeNs;
+    PD.leftBefore = leftBefore;
+    PD.sentAnyBefore = sentAnyBefore;
 
     PD.nrr = 1.0;
 
@@ -487,6 +503,43 @@ static bool pdelay_cease_close(void) {
     return true;
 }
 
+/**
+ * A request interval has passed with no complete answer: one more lost
+ * response, and past the allowed number the neighbour counts as gone.
+ *
+ * @param seq the sequenceId of the request that got no answer
+ */
+static void pdelay_lost(uint16_t seq) {
+    if (PD.lostResponses < UINT16_MAX) {
+        PD.lostResponses++;
+    }
+    PD.lostTotal++;
+
+    CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+    CLILOG(S.logging.info, "Pdelay_Req #%u: no complete response (%u in a row)\n",
+           (unsigned)seq,
+           (unsigned)PD.lostResponses);
+
+    PTP_IUEV(PTP_UEV_NETWORK_ERROR);
+
+    // the neighbour is gone: measure from scratch when it is back
+    if ((uint32_t)PD.lostResponses > (uint32_t)S.gptp.allowedLostResponses + pdelay_2011()) {
+        PD.isMeasuringDelay = false;
+
+        PD.ratePtsN = 0;
+        PD.ratePtsHead = 0;
+        PD.nrrValid = false;
+        PD.nrr = 1.0;
+        ptp_gptp_rate_history_cut();
+
+        PD.delayN = 0;
+        PD.delayHead = 0;
+        PD.delayValid = false;
+    }
+
+    ptp_gptp_pdelay_judge();
+}
+
 static void pdelay_due(void);
 
 // queuedTicks counts up to the expiry of a message, and past it
@@ -528,6 +581,14 @@ void ptp_gptp_pdelay_tick(void) {
         return;
     }
 
+    // a request that has not gone for a whole interval of tries is one more that got no answer
+    if (!PD.unsent) {
+        PD.unsentTicks = 0;
+    } else if (++PD.unsentTicks >= ptp_gptp_log_to_ticks(S.gptp.logPdelay)) {
+        PD.unsentTicks = 0;
+        pdelay_lost((uint16_t)(PD.seq + 1));
+    }
+
     pdelay_due();
 }
 
@@ -547,12 +608,12 @@ void ptp_gptp_pdelay_timer(void) {
  * currentTime - pdelayIntervalTimer >= pdelayReqInterval (its value from
  * 11.5.2.2). Here the last request was sent when its egress timestamp came
  * back, on the monotonic clock, and a reset does not forget it; no request
- * goes while the one before may still be sent. The interval
- * may not have passed when its tick comes: the request is then held until it
- * has, and sent by the Pdelay timer (or by a later tick, should no timer
- * fire). As a request sent by the timer is off the tick grid, that is the
- * usual way. No interval is shorter than its value; a held one is longer by
- * the latency of the queue and of one wake.
+ * goes while the one before may still be sent. The interval may not have
+ * passed when its tick comes: the request is then held until it has, and
+ * sent by the Pdelay timer (or by a later tick, should no timer fire). As a
+ * request sent by the timer is off the tick grid, that is the usual way. No
+ * interval is shorter than its value; a held one is longer by the latency of
+ * the queue and of one wake.
  *
  * Until the next request is sent, the one before still takes its answer.
  */
@@ -568,8 +629,8 @@ static void pdelay_due(void) {
     // its message unreported in the transmit buffer: it may still be sent, until it is reported or has expired
     bool queued = (PD.queuedTicks <= FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 1);
 
-    // a request that did not go is sent again on the next tick: it was due
-    if (PD.sentAny && !PD.unsent && (queued || (ptp_monotonic_ns() < next))) {
+    // a request that did not go goes again on the next tick, unless the interval has grown since
+    if (PD.sentAny && (queued || (ptp_monotonic_ns() < next))) {
         PD.held = true;
         if (!queued) {
             ptp_pdelay_timer_set(next);
@@ -596,34 +657,7 @@ static void pdelay_due(void) {
     // the request before was not answered in time
     if (PD.inFlight) {
         PD.inFlight = false;
-        if (PD.lostResponses < UINT16_MAX) {
-            PD.lostResponses++;
-        }
-        PD.lostTotal++;
-
-        CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-        CLILOG(S.logging.info, "Pdelay_Req #%u: no complete response (%u in a row)\n",
-               (unsigned)PD.seq,
-               (unsigned)PD.lostResponses);
-
-        PTP_IUEV(PTP_UEV_NETWORK_ERROR);
-
-        // the neighbour is gone: measure from scratch when it is back
-        if ((uint32_t)PD.lostResponses > (uint32_t)S.gptp.allowedLostResponses + pdelay_2011()) {
-            PD.isMeasuringDelay = false;
-
-            PD.ratePtsN = 0;
-            PD.ratePtsHead = 0;
-            PD.nrrValid = false;
-            PD.nrr = 1.0;
-            ptp_gptp_rate_history_cut();
-
-            PD.delayN = 0;
-            PD.delayHead = 0;
-            PD.delayValid = false;
-        }
-
-        ptp_gptp_pdelay_judge();
+        pdelay_lost(PD.seq);
     }
 
     if (pdelay_cease_close()) {
