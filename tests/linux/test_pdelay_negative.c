@@ -1157,6 +1157,139 @@ static void test_failed_send(void) {
 }
 
 /**
+ * The task falls behind: a request waits in the transmit pipe while 20 heartbeats are handled 40 ms apart, is handed
+ * to the driver on its last one, and the same pass's heartbeat releases its message, so its egress report finds
+ * nothing and never comes. The next waits a whole interval and the margin from that expiry, not from the enqueue.
+ */
+static void test_sent_as_it_expires(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        egress();
+        schedule_ticks();
+        int64_t queued = sSentAtNs;
+        unsigned before = sSentN;
+
+        // 200 ms stalled, then a heartbeat every 40 ms
+        int64_t wire = 0;
+        for (int i = 1; i <= FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2; i++) {
+            sMonoNs = queued + 200000000 + i * 40000000ll;
+            ptp_gptp_pdelay_tick();
+            if (i == FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS) {
+                wire = sMonoNs + 30000;
+            }
+        }
+
+        run_until_sent();
+        CHECK(sSentN == before + 1 && sSentAtNs - wire >= INTERVAL_NS,
+              "sent as it expires, %s: the next %" PRId64 " ns after the one handed on at its last heartbeat", profile,
+              sSentAtNs - wire);
+
+        schedule_end();
+    }
+}
+
+/**
+ * The interval is raised (a Signaling message) between a request that did not go and its going again: the request
+ * waits out the new interval from the last one that left, as any request does.
+ */
+static void test_not_sent_then_longer_interval(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        for (int refused = 0; refused < 2; refused++) {
+            const char *how = refused ? "refused by the queue" : "failed send";
+
+            schedule_start(milan, 0);
+            egress();
+            int64_t left = sMonoNs;
+
+            // the next one is due a second later, and does not go
+            sRefuse = refused;
+            schedule_ticks();
+            if (!refused) {
+                ptp_gptp_pdelay_req_lost(&sSent, false);
+            }
+
+            // 2 s from now on
+            S.gptp.logPdelay = 1;
+            sTicksPerInterval = 2 * INTERVAL_NS / TICK_NS;
+
+            unsigned before = sSentN;
+            sMonoNs += TICK_NS;
+            ptp_gptp_pdelay_tick();
+            CHECK(sSentN == before && PD.held && sTimerAtNs == left + 2 * INTERVAL_NS,
+                  "%s then 2 s, %s: not sent on the next tick, held to 2 s after the last one that left", how, profile);
+
+            sMonoNs = left + 2 * INTERVAL_NS;
+            ptp_gptp_pdelay_timer();
+            CHECK(sSentN == before + 1 && !PD.unsent, "%s then 2 s, %s: then it goes", how, profile);
+
+            S.gptp.logPdelay = 0;
+            schedule_end();
+        }
+    }
+}
+
+/**
+ * The network stack refuses every request while the link stays up: each interval of that is a request that got no
+ * answer, and the neighbour is given up after the allowed number, as when the requests go and nothing comes back.
+ */
+static void test_not_sent_for_good(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        egress();
+        PD.asCapable = true;
+        PD.isMeasuringDelay = true;
+        uint32_t lost = PD.lostTotal;
+
+        // 12 s of ticks, every request refused by the network stack
+        unsigned before = sSentN;
+        for (uint32_t i = 1; i <= 12 * sTicksPerInterval; i++) {
+            sMonoNs += TICK_NS;
+            ptp_gptp_pdelay_tick();
+            if (sSentN != before) {
+                before = sSentN;
+                ptp_gptp_pdelay_req_lost(&sSent, false);
+            }
+        }
+
+        CHECK(PD.lostTotal - lost >= 10 && !PD.isMeasuringDelay,
+              "not sent for good, %s: %u requests counted as not answered in 12 s, the neighbour given up", profile,
+              (unsigned)(PD.lostTotal - lost));
+
+        schedule_end();
+    }
+}
+
+/**
+ * The first request of a run does not go: there is no request before it to wait for, so it goes again on the next
+ * tick.
+ */
+static void test_first_request_not_sent(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        uint16_t seq = PD.seq;
+        ptp_gptp_pdelay_req_lost(&sSent, false);
+
+        unsigned before = sSentN;
+        sMonoNs += TICK_NS;
+        ptp_gptp_pdelay_tick();
+        PtpHeader h;
+        ptp_extract_header(&h, sSent.data);
+        CHECK(sSentN == before + 1 && h.sequenceID == seq && !PD.held,
+              "first not sent, %s: sent again on the next tick as #%u", profile, h.sequenceID);
+
+        schedule_end();
+    }
+}
+
+/**
  * While a request the queue refused waits for the next tick, the port holds the sequenceId of the one before, whose
  * window is closed: late copies of its answer count for nothing.
  */
@@ -1226,6 +1359,10 @@ int main(void) {
     test_request_still_queued();
     test_failed_send();
     test_stale_answer_in_the_gap();
+    test_sent_as_it_expires();
+    test_not_sent_then_longer_interval();
+    test_not_sent_for_good();
+    test_first_request_not_sent();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 
