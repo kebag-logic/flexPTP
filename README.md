@@ -165,6 +165,11 @@ Our library achieves decent synchronization performance, usually **better than 1
 
 [Methods of Peripheral Synchronization in Real-Time Cyber-Physical Systems](https://ieeexplore.ieee.org/document/10178979/)
 
+## Development
+
+AI tools were used to help review and improve this project.
+Architecture decisions, verification and testing are done by the maintainers.
+
 ## Maintainers
 
 - András Wiesner ([Epagris](https://github.com/epagris))
