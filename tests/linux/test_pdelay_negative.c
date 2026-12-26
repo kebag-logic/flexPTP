@@ -1266,6 +1266,166 @@ static void test_not_sent_for_good(void) {
 }
 
 /**
+ * A frame the network stack still holds after its timestamp was reported lost. The next request allows for it to
+ * leave within a message's time to live of that report (pdelay_due()), and keeps the interval from it then.
+ *
+ * The stated limit: the port has no sign of a frame held longer, so the next request may follow it early. Nothing on
+ * the platform may hold a gPTP frame that long: a queue of its own, and no PAUSE.
+ */
+static void test_left_after_the_loss_report(void) {
+    int64_t ttl = (FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2) * TICK_NS;
+
+    for (int milan = 0; milan < 2; milan++) {
+        const char *profile = milan ? "Milan requester" : "default requester";
+
+        schedule_start(milan, 0);
+        egress();
+        schedule_ticks();
+        int64_t reported = sSentAtNs + 20000000;
+
+        sMonoNs = reported;
+        ptp_gptp_pdelay_req_lost(&sSent, true);
+        run_until_sent();
+        CHECK(sSentAtNs - (reported + ttl) >= INTERVAL_NS,
+              "held after the loss report, %s: the next %" PRId64 " ns after a frame that left as late as allowed for",
+              profile, sSentAtNs - (reported + ttl));
+
+        int64_t left = reported + 830000000;
+        CHECK(sSentAtNs - left < INTERVAL_NS,
+              "limit, %s: held 850 ms by the network stack, not seen: the next %" PRId64 " ns after it", profile,
+              sSentAtNs - left);
+
+        schedule_end();
+    }
+}
+
+// a neighbour that answers, asCapable, then the first try of the next request, on the driven clock; the transmit
+// queue refuses the next `refuse` tries, this one first
+static void capable_then_request(bool milan, uint32_t refuse) {
+    start();
+    S.gptp.pdelay2011 = milan;
+    sMonoDriven = true;
+    sMonoNs = 10 * INTERVAL_NS;
+    sTicksPerInterval = INTERVAL_NS / TICK_NS;
+
+    for (int i = 0; i < 3; i++) {
+        exchange(1000, 1000, 0, 0);
+        for (uint32_t k = 1; k < sTicksPerInterval; k++) {
+            sMonoNs += TICK_NS;
+            ptp_gptp_pdelay_tick();
+        }
+        sMonoNs += TICK_NS;
+    }
+
+    sRefuse = refuse;
+    ptp_gptp_pdelay_tick();
+}
+
+/**
+ * No try of a request goes: the network stack fails it, and the task reads each failure before the next heartbeat or
+ * only after it; or the transmit queue refuses it. The heartbeats count the same in each case: the neighbour is given
+ * up as many intervals after the first try.
+ */
+static void test_failure_read_after_a_heartbeat(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        for (int how = 0; how < 3; how++) {
+            static const char *const HOW[] = {"failed sends read at once", "failed sends read one heartbeat late",
+                                              "refused by the queue"};
+            const char *profile = milan ? "Milan requester" : "default requester";
+            bool late = (how == 1);
+            bool refused = (how == 2);
+
+            uint32_t ticks = 10 * INTERVAL_NS / TICK_NS;
+            capable_then_request(milan, refused ? ticks + 1 : 0);
+            S.gptp.allowedLostResponses = 4 - milan; // given up at the fifth in a row, as the Milan requester allows
+            bool capable = PD.asCapable;
+            uint32_t lost = PD.lostTotal;
+
+            uint32_t givenUpAt = 0;
+            for (uint32_t i = 1; i <= ticks; i++) {
+                sMonoNs += TICK_NS;
+                if (!refused && (!late || (i % 2 == 0))) {
+                    ptp_gptp_pdelay_req_lost(&sSent, false);
+                }
+                ptp_gptp_pdelay_tick();
+                if ((givenUpAt == 0) && !PD.asCapable) {
+                    givenUpAt = i;
+                }
+            }
+
+            CHECK(capable && PD.lostTotal - lost == 10, "%s, %s: %u of 10 intervals counted", HOW[how], profile,
+                  (unsigned)(PD.lostTotal - lost));
+            CHECK(givenUpAt == 5 * sTicksPerInterval,
+                  "%s, %s: asCapable falls after %u heartbeats, %u wanted", HOW[how], profile,
+                  (unsigned)givenUpAt, (unsigned)(5 * sTicksPerInterval));
+
+            schedule_end();
+        }
+    }
+}
+
+/**
+ * Two neighbours answer a request that went at last, after a whole interval of failed tries. Milan's requester takes
+ * back the loss counted for that request's own window only: the interval without a request stays lost.
+ */
+static void test_two_answers_after_a_failure(void) {
+    capable_then_request(true, 0);
+    for (uint32_t i = 1; i <= sTicksPerInterval; i++) {
+        sMonoNs += TICK_NS;
+        if (i < sTicksPerInterval) {
+            ptp_gptp_pdelay_req_lost(&sSent, false);
+        }
+        ptp_gptp_pdelay_tick();
+    }
+    egress();
+
+    RawPtpMessage resp, fu;
+    answer(&resp, &fu, PD.seq, PD.t1, 1000);
+    rx(&resp);
+    rx(&resp);
+    CHECK(PD.multipleResponders && PD.lostResponses == 1,
+          "two answers after an interval of failures: %u lost in a row, 1 wanted", (unsigned)PD.lostResponses);
+
+    schedule_end();
+}
+
+/**
+ * A request fails once and goes again. Once its second try has left, or may have (its timestamp lost, or its message
+ * expired unreported), it is a request like any other: one loss when no answer comes, not another for each interval
+ * since the first try.
+ */
+static void test_sent_after_a_failure(void) {
+    for (int milan = 0; milan < 2; milan++) {
+        for (int how = 0; how < 3; how++) {
+            static const char *const HOW[] = {"left", "its timestamp lost", "expired unreported"};
+            const char *profile = milan ? "Milan requester" : "default requester";
+
+            capable_then_request(milan, 0);
+            uint32_t lost = PD.lostTotal;
+            ptp_gptp_pdelay_req_lost(&sSent, false);
+            sMonoNs += TICK_NS;
+            ptp_gptp_pdelay_tick();
+            unsigned again = sSentN;
+            if (how == 0) {
+                egress();
+            } else if (how == 1) {
+                ptp_gptp_pdelay_req_lost(&sSent, true);
+            }
+
+            // no answer: until the next request goes
+            for (uint32_t i = 0; (i < 4 * sTicksPerInterval) && (sSentN == again); i++) {
+                sMonoNs += TICK_NS;
+                ptp_gptp_pdelay_tick();
+            }
+            CHECK(sSentN == again + 1 && PD.lostTotal - lost == 1,
+                  "sent after a failure, %s, %s: %u lost for it", HOW[how], profile, (unsigned)(PD.lostTotal - lost));
+
+            schedule_end();
+        }
+    }
+}
+
+/**
  * The first request of a run does not go: there is no request before it to wait for, so it goes again on the next
  * tick.
  */
@@ -1356,12 +1516,16 @@ int main(void) {
     test_reset_keeps_the_interval();
     test_shortest_interval();
     test_lost_timestamp();
+    test_left_after_the_loss_report();
     test_request_still_queued();
     test_failed_send();
     test_stale_answer_in_the_gap();
     test_sent_as_it_expires();
     test_not_sent_then_longer_interval();
     test_not_sent_for_good();
+    test_failure_read_after_a_heartbeat();
+    test_sent_after_a_failure();
+    test_two_answers_after_a_failure();
     test_first_request_not_sent();
 
     printf("test_pdelay_negative: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);

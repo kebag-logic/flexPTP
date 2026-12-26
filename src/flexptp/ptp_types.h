@@ -572,7 +572,8 @@ typedef struct {
     bool held;             ///< the next request is due on the ticks, but its interval has not passed yet
     bool unsent;           ///< the next request did not go (the transmit queue or the network stack refused it): its
                            ///< window before is closed
-    uint32_t unsentTicks;  ///< ticks the next request has been going again for
+    bool retrying;         ///< a try of the last request did not go, and no later one is known to have left or expired
+    uint32_t unsentTicks;  ///< ticks since the last request was first tried, or since the last loss counted for it
     int64_t sentBeforeNs;  ///< sentNs of the request before the last, should the last turn out not to have gone
     bool leftBefore;       ///< left, of the request before the last
     bool sentAnyBefore;    ///< sentAny, before the last request

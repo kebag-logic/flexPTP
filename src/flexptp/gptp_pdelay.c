@@ -311,6 +311,7 @@ static void pdelay_req_sent(const RawPtpMessage *pMsg) {
     // it is on the wire: the interval to the next request runs from here, whatever delayed it in the queue
     PD.sentNs = ptp_monotonic_ns();
     PD.left = true;
+    PD.retrying = false;
     PD.queuedTicks = UINT8_MAX;
 
     if (!PD.inFlight) {
@@ -371,9 +372,15 @@ static bool pdelay_send_req(void) {
     PD.left = false;
     PD.queuedTicks = 0;
 
+    // the first try of this request: the ticks without it going count from here
+    if (!PD.retrying) {
+        PD.unsentTicks = 0;
+    }
+
     // a full queue: not sent, and tried again on the next tick
     if (!ptp_transmit_enqueue(&msg)) {
         PD.inFlight = false;
+        PD.retrying = true;
         PD.seq--;
         PD.left = left;
         PD.queuedTicks = queuedTicks;
@@ -409,9 +416,11 @@ void ptp_gptp_pdelay_req_lost(const RawPtpMessage *pMsg, bool sent) {
 
     PD.queuedTicks = UINT8_MAX;
 
-    // it went to the network stack, which has it no longer than the margin pdelay_due() allows for it
+    // it went to the network stack. The next request allows for it to leave within the margin of pdelay_due(). One the
+    // stack holds longer is not seen: the platform must not hold a gPTP frame that long
     if (sent) {
         PD.sentNs = ptp_monotonic_ns();
+        PD.retrying = false;
         return;
     }
 
@@ -422,6 +431,7 @@ void ptp_gptp_pdelay_req_lost(const RawPtpMessage *pMsg, bool sent) {
     PD.inFlight = false;
     PD.seq--;
     PD.unsent = true;
+    PD.retrying = true;
     PD.tmr = UINT16_MAX;
 }
 
@@ -540,6 +550,25 @@ static void pdelay_lost(uint16_t seq) {
     ptp_gptp_pdelay_judge();
 }
 
+/**
+ * One more tick since the request was first tried. A whole interval of them without it going is one more request
+ * that got no answer. A try whose outcome is not known yet stops no count: its failure may be read a tick late, each
+ * time, and the neighbour would be given up as much later.
+ */
+static void pdelay_count_unsent(void) {
+    PD.unsentTicks++;
+
+    if (!PD.retrying || (PD.unsentTicks < ptp_gptp_log_to_ticks(S.gptp.logPdelay))) {
+        return;
+    }
+
+    PD.unsentTicks = 0;
+    // the sequenceId is put back while no try is under way
+    pdelay_lost((uint16_t)(PD.seq + (PD.unsent ? 1 : 0)));
+    // counted for the time before the try under way, whatever becomes of that one
+    PD.lostBeforeExchange = PD.lostResponses;
+}
+
 static void pdelay_due(void);
 
 // queuedTicks counts up to the expiry of a message, and past it
@@ -552,6 +581,7 @@ void ptp_gptp_pdelay_tick(void) {
         PD.queuedTicks++;
         if (PD.queuedTicks == FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS + 2) {
             PD.sentNs = ptp_monotonic_ns();
+            PD.retrying = false;
         }
     }
 
@@ -576,17 +606,10 @@ void ptp_gptp_pdelay_tick(void) {
     }
 
     PD.tmr++;
+    pdelay_count_unsent();
 
     if (PD.tmr < ptp_gptp_log_to_ticks(S.gptp.logPdelay)) {
         return;
-    }
-
-    // a request that has not gone for a whole interval of tries is one more that got no answer
-    if (!PD.unsent) {
-        PD.unsentTicks = 0;
-    } else if (++PD.unsentTicks >= ptp_gptp_log_to_ticks(S.gptp.logPdelay)) {
-        PD.unsentTicks = 0;
-        pdelay_lost((uint16_t)(PD.seq + 1));
     }
 
     pdelay_due();
