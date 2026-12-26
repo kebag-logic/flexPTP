@@ -229,6 +229,7 @@ void ptp_gptp_pdelay_tick(void) {}
 void ptp_gptp_bmca_tick(void) {}
 void ptp_gptp_publish_status(void) {}
 void ptp_gptp_pdelay_reset(void) {}
+void ptp_gptp_pdelay_interval_changed(void) {}
 void ptp_gptp_bmca_reset(void) {}
 void ptp_gptp_bmca_reselect(void) {}
 void ptp_gptp_rsync_update(void) {}

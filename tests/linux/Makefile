@@ -95,11 +95,14 @@ $(O)/test_task_timers: test_task_timers.c $(TOP)/src/flexptp/task_ptp.c
 	cd $(O)/linux && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(TOP)/src/flexptp/task_ptp.c
 	$(CC) $(PDELAY_FLAGS) -Wall -Wextra -o $@ test_task_timers.c $(O)/linux/task_ptp.o -Wl,--gc-sections -lpthread -lrt
 
-$(O)/test_pdelay_negative: test_pdelay_negative.c $(PDELAY_UNITS)
+# with the Signaling that changes the interval of the requests
+REQUESTER_UNITS := $(PDELAY_UNITS) $(addprefix $(TOP)/src/flexptp/,gptp_msg.c gptp_signaling.c)
+
+$(O)/test_pdelay_negative: test_pdelay_negative.c $(REQUESTER_UNITS)
 	@mkdir -p $(O)/pdelay
-	cd $(O)/pdelay && $(CC) $(PDELAY_FLAGS) -c $(PDELAY_UNITS)
+	cd $(O)/pdelay && $(CC) $(PDELAY_FLAGS) -c $(REQUESTER_UNITS)
 	$(CC) $(PDELAY_FLAGS) -Wall -Wextra -o $@ test_pdelay_negative.c \
-		$(addprefix $(O)/pdelay/,$(notdir $(PDELAY_UNITS:.c=.o))) -lm -lpthread
+		$(addprefix $(O)/pdelay/,$(notdir $(REQUESTER_UNITS:.c=.o))) -lm -lpthread
 
 netns: $(BUILD)/flexptpd
 	./run-netns-smoke.sh $(BUILD)

@@ -100,19 +100,6 @@ bool ptp_transmit_enqueue(const RawPtpMessage *pMsg) {
     return true;
 }
 
-void ptp_gptp_fill_header(PtpHeader *pHeader, PtpMessageType type, uint16_t length, uint8_t domain, uint16_t seq, int8_t logInterval) {
-    memset(pHeader, 0, sizeof(*pHeader));
-    pHeader->messageType = type;
-    pHeader->transportSpecific = 1;
-    pHeader->versionPTP = 2;
-    pHeader->messageLength = length;
-    pHeader->domainNumber = domain;
-    pHeader->sequenceID = seq;
-    pHeader->logMessagePeriod = logInterval;
-    pHeader->clockIdentity = S.hwoptions.clockIdentity;
-    pHeader->sourcePortID = PTP_PORT_ID;
-}
-
 // a request on every tick, unless a test sets the daemon's 32 ticks of 31.25 ms to the second
 static uint32_t sTicksPerInterval = 1;
 
@@ -133,6 +120,17 @@ int64_t ptp_gptp_log_to_ns(int8_t logInterval) {
 }
 
 void ptp_gptp_bmca_reselect(void) {
+}
+
+// what the message helpers (gptp_msg.c) and a message interval request (gptp_signaling.c) call besides
+bool ptp_gptp_profile_is_gptp(void) {
+    return true;
+}
+
+void ptp_master_update_intervals(void) {
+}
+
+void ptp_gptp_rsync_update(void) {
 }
 
 // what the exchanges hand to the rate reported on taking over as grandmaster
@@ -1321,6 +1319,11 @@ static void capable_then_request(bool milan, uint32_t refuse) {
     ptp_gptp_pdelay_tick();
 }
 
+// the heartbeats of 2^log s, as gptp.c
+static uint32_t ticks_of(int8_t log) {
+    return MAX(1, (log < 0) ? 32 >> -log : 32 << log);
+}
+
 /**
  * No try of a request goes: the network stack fails it, and the task reads the failure before the next heartbeat, or
  * one or two heartbeats later; or the transmit queue refuses it. Each time the request is tried again, every whole
@@ -1331,16 +1334,18 @@ static void test_failures_counted_by_time(void) {
     for (int milan = 0; milan < 2; milan++) {
         for (int8_t log = -7; log <= 1; log++) {
             for (uint32_t every = 0; every <= 3; every++) { // heartbeats until a failure is read; 0: refused
-                uint32_t ticks = MAX(1, (log < 0) ? 32 >> -log : 32 << log);
+                uint32_t ticks = ticks_of(log);
                 uint32_t end = 12 * ticks;
                 capable_then_request(milan, (every == 0) ? end + 1 : 0);
                 S.gptp.allowedLostResponses = 4 - milan; // given up at the fifth in a row, as the Milan requester allows
                 S.gptp.logPdelay = log;
                 sTicksPerInterval = ticks;
                 bool right = PD.asCapable;
-                uint32_t lost = PD.lostTotal, known = 0;
+                uint32_t before = PD.lostTotal, lost = 0, known = 0, i = 0;
 
-                for (uint32_t i = 1; i <= end; i++) {
+                // up to the first heartbeat with a wrong count
+                while (right && (i < end)) {
+                    i++;
                     sMonoNs += TICK_NS;
                     if (every == 0) {
                         known = i / ticks;
@@ -1349,12 +1354,15 @@ static void test_failures_counted_by_time(void) {
                         known = i / ticks;
                     }
                     ptp_gptp_pdelay_tick();
-                    right = right && (PD.lostTotal - lost == known) && (PD.asCapable == (known < 5));
+                    lost = PD.lostTotal - before;
+                    right = (lost == known) && (PD.asCapable == (known < 5));
                 }
 
-                CHECK(right && known == 12, "2^%d s, %s after %u heartbeats, %s: %u intervals lost, %u wanted", log,
-                      every ? "failures read" : "refused", (unsigned)every, milan ? "Milan requester" : "default requester",
-                      (unsigned)(PD.lostTotal - lost), (unsigned)known);
+                CHECK(right && known == 12,
+                      "2^%d s, %s after %u heartbeats, %s, heartbeat %u: %u intervals lost, %u wanted, asCapable %d",
+                      log, every ? "failures read" : "refused", (unsigned)every,
+                      milan ? "Milan requester" : "default requester", (unsigned)i, (unsigned)lost, (unsigned)known,
+                      PD.asCapable);
                 S.gptp.logPdelay = 0;
                 sRefuse = 0; // at 2 s fewer are tried: the first retry waits out the longer interval
                 schedule_end();
@@ -1450,6 +1458,85 @@ static void test_time_with_no_request_due(void) {
             CHECK(sSentN == before + 1 && PD.lostTotal == lost, "%s, %s: the next request goes, %u lost",
                   reset ? "reset before a failure is read" : "stopped for 20 s after a failure",
                   milan ? "Milan requester" : "default requester", (unsigned)(PD.lostTotal - lost));
+            schedule_end();
+        }
+    }
+}
+
+// the neighbour's message interval request, as wire bytes: the Pdelay_Req interval, the others kept
+static void signal_pdelay(int8_t log) {
+    static const uint8_t TLV[] = {0, 3, 0, 12, 0x00, 0x80, 0xC2, 0, 0, 2, 0, 0x80, 0x80, 0x03, 0, 0};
+    RawPtpMessage m;
+    memset(&m, 0, sizeof(m));
+    m.size = PTP_HEADER_LENGTH + PTP_PORT_ID_LENGTH + sizeof(TLV);
+    memset(m.data + PTP_HEADER_LENGTH, 0xff, PTP_PORT_ID_LENGTH); // to every port
+    memcpy(m.data + PTP_HEADER_LENGTH + PTP_PORT_ID_LENGTH, TLV, sizeof(TLV));
+    m.data[PTP_HEADER_LENGTH + PTP_PORT_ID_LENGTH + 10] = (uint8_t)log;
+
+    PtpHeader h = {.messageLength = (uint16_t)m.size};
+    ptp_gptp_signaling_rx(&m, &h);
+    sTicksPerInterval = ticks_of(S.gptp.logPdelay);
+}
+
+// the failure of the last try is read, then the next heartbeat; n times
+static void fail_and_tick(uint32_t n) {
+    while (n-- > 0) {
+        ptp_gptp_pdelay_req_lost(&sSent, false);
+        sMonoNs += TICK_NS;
+        ptp_gptp_pdelay_tick();
+    }
+}
+
+/**
+ * A Signaling message sets another interval, or stops and resumes the requests, between a try that failed and the
+ * next: the time before is not measured in the new interval, nor is the time in which no request was due. No loss,
+ * and the next request, answered, finds the neighbour as it was. A message that changes nothing leaves the count.
+ */
+static void test_signaling_after_a_failure(void) {
+    static const struct {
+        const char *what;
+        int8_t first, then;     // the interval asked for after the failures, and the one after the pause
+        uint32_t failures;      // heartbeats of failed tries before
+        uint32_t held, paused;  // heartbeats between the two, and time of as many in which the task does not run
+        uint32_t lost;
+    } cases[] = {
+        {"8 s for 6 s, then 1 s again", 3, 0, 0, 192, 0, 0},
+        {"0.72 s of failures, then 125 ms", -3, -3, 23, 0, 0, 0},
+        {"stopped, resumed 5 s later before a heartbeat", PTP_GPTP_INTERVAL_STOP, 0, 0, 0, 5 * 32, 0},
+        {"1 s of failures, 1 s asked for again before its last heartbeat", 0, 0, 31, 0, 0, 1},
+    };
+
+    for (int milan = 0; milan < 2; milan++) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            capable_then_request(milan, 0);
+            S.gptp.allowedLostResponses = 4 - milan;
+            uint32_t before = PD.lostTotal;
+            fail_and_tick(cases[c].failures);
+            ptp_gptp_pdelay_req_lost(&sSent, false);
+
+            signal_pdelay(cases[c].first);
+            for (uint32_t i = 0; i < cases[c].held; i++) {
+                sMonoNs += TICK_NS;
+                ptp_gptp_pdelay_tick();
+            }
+            sMonoNs += cases[c].paused * TICK_NS;
+            signal_pdelay(cases[c].then);
+
+            unsigned sent = sSentN;
+            sMonoNs += TICK_NS;
+            ptp_gptp_pdelay_tick();
+            uint32_t lost = PD.lostTotal - before;
+            egress();
+            RawPtpMessage resp, fu;
+            answer(&resp, &fu, PD.seq, PD.t1, 1000);
+            rx(&resp);
+            rx(&fu);
+            CHECK(sSentN == sent + 1 && lost == cases[c].lost && PD.lostResponses == 0 && PD.asCapable && PD.nrrValid,
+                  "%s, %s: %u lost, %u wanted, asCapable %d once answered", cases[c].what,
+                  milan ? "Milan requester" : "default requester", (unsigned)lost, (unsigned)cases[c].lost,
+                  PD.asCapable);
+
+            S.gptp.logPdelay = 0;
             schedule_end();
         }
     }
@@ -1616,6 +1703,7 @@ int main(void) {
     test_sent_before_the_fifth_loss();
     test_refused_from_the_start();
     test_time_with_no_request_due();
+    test_signaling_after_a_failure();
     test_sent_after_a_failure();
     test_two_answers_after_a_failure();
     test_first_request_not_sent();

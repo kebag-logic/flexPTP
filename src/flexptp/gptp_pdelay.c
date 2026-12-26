@@ -561,6 +561,10 @@ static void pdelay_count_unsent(void) {
     }
 }
 
+void ptp_gptp_pdelay_interval_changed(void) {
+    PD.unsentNs = 0;
+}
+
 static void pdelay_due(void);
 
 // queuedTicks counts up to the expiry of a message, and past it

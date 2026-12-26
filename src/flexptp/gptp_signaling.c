@@ -102,7 +102,13 @@ void ptp_gptp_signaling_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeade
 
     int8_t initialPdelay = (S.profile.logDelayReqPeriod == PTP_LOGPER_SYNCMATCHED) ? 0 : S.profile.logDelayReqPeriod;
 
+    int8_t logPdelay = S.gptp.logPdelay;
+    bool pdelayStopped = S.gptp.pdelayStopped;
     apply_interval(&S.gptp.logPdelay, &S.gptp.pdelayStopped, linkDelayInterval, initialPdelay);
+    if ((S.gptp.logPdelay != logPdelay) || (S.gptp.pdelayStopped != pdelayStopped)) {
+        ptp_gptp_pdelay_interval_changed();
+    }
+
     apply_interval(&S.gptp.logSync, &S.gptp.syncStopped, timeSyncInterval, S.profile.logSyncPeriod);
     apply_interval(&S.gptp.logAnnounce, &S.gptp.announceStopped, announceInterval, S.profile.logAnnouncePeriod);
 

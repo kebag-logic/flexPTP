@@ -194,6 +194,13 @@ void ptp_gptp_pdelay_tick(void);
 void ptp_gptp_pdelay_timer(void);
 
 /**
+ * Another interval was set for the Pdelay_Req, or it was stopped or resumed:
+ * the time in which none has gone starts over. What passed before is not
+ * counted in the new interval.
+ */
+void ptp_gptp_pdelay_interval_changed(void);
+
+/**
  * A Pdelay_Req's egress timestamp will not come: it left without one (sent),
  * or it never left.
  *
