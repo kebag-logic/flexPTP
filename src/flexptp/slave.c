@@ -234,6 +234,11 @@ static void ptp_perform_correction() {
             CLILOG(S.logging.info, "[%u/%u] Skew compensation: % 6.4f ppb\n", fccntr + 1, PTP_FC_SKEW_CORRECTION_CYCLES, skew_compensation_ppb);
         } else if (fcs == PTP_FC_TIME_CORRECTION) { // time correction
             // compensate time error
+#ifdef PTP_STEP_CLOCK_NS
+            // A step is exact. Reading the time and setting it again leaves
+            // behind whatever the two operations take.
+            PTP_STEP_CLOCK_NS(-d_ns);
+#else
             TimestampU tu;
             PTP_HW_GET_TIME(&tu);
             uint64_t t_ns = nsU(&tu);
@@ -241,6 +246,7 @@ static void ptp_perform_correction() {
             TimestampI ti;
             nsToTsI(&ti, t_ns);
             PTP_SET_CLOCK((uint32_t)ti.sec, ti.nanosec);
+#endif
 
             // log time compensation
             CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
