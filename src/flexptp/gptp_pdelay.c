@@ -82,6 +82,10 @@ static void pdelay_set_as_capable(bool asCapable) {
  * threshold, the neighbour answering, one responder, not ourselves, and a
  * measured neighborRateRatio. The last one means a neighbour that was lost
  * takes two exchanges to be trusted again, not one.
+ *
+ * A delay a little below zero is timestamp error on a short link and counts
+ * as measured. Far below zero the neighbour's turnaround time cannot be
+ * right, and the port is not asCapable.
  */
 void ptp_gptp_pdelay_judge(void) {
     bool ok = PD.delayValid &&
@@ -91,6 +95,7 @@ void ptp_gptp_pdelay_judge(void) {
               !PD.ceased &&
               !PD.selfResponder &&
               (PD.meanLinkDelay <= S.gptp.neighborPropDelayThresh_ns) &&
+              (PD.meanLinkDelay >= PTP_GPTP_NEIGHBOR_PROP_DELAY_MIN_NS) &&
               ((uint32_t)PD.lostResponses <= (uint32_t)S.gptp.allowedLostResponses + pdelay_2011());
 
     pdelay_set_as_capable(ok);

@@ -33,6 +33,10 @@ extern "C" {
 #define PTP_GPTP_NEIGHBOR_PROP_DELAY_THRESH_NS (800) ///< neighborPropDelayThresh
 #endif
 
+#ifndef PTP_GPTP_NEIGHBOR_PROP_DELAY_MIN_NS
+#define PTP_GPTP_NEIGHBOR_PROP_DELAY_MIN_NS (-150) ///< link delays below this are no measurement
+#endif
+
 #ifndef PTP_GPTP_ALLOWED_LOST_RESPONSES
 #define PTP_GPTP_ALLOWED_LOST_RESPONSES (9) ///< allowedLostResponses
 #endif
