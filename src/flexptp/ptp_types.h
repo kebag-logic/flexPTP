@@ -512,10 +512,12 @@ typedef enum { PTP_FC_IDLE = 0,                    ///< Fast correction algorith
 #define PTP_GPTP_DELAY_FILTER_LEN (7)  ///< samples in the meanLinkDelay median filter
 /// Path trace entries an Announce of MAX_PTP_MSG_SIZE carries (its 4-octet TLV header, 8 octets each).
 #define PTP_GPTP_PATH_TRACE_ROOM ((MAX_PTP_MSG_SIZE - PTP_PCKT_SIZE_ANNOUNCE - 4) / 8)
-/// Path trace entries kept from an Announce: what a message holds, at most 62. IEEE 802.1AS-2020
+/// Default path storage, overridable by a port: what a message holds, at most 62. IEEE 802.1AS-2020
 /// 10.3.9.23 allows up to 179 on 802.3; 62, and this system after them, make 63, the most one IEEE
 /// 1722.1-2021 GET_AS_PATH response carries (control_data_length 524). A longer trace keeps none.
+#ifndef PTP_GPTP_PATH_TRACE_MAX
 #define PTP_GPTP_PATH_TRACE_MAX (PTP_GPTP_PATH_TRACE_ROOM < 62 ? PTP_GPTP_PATH_TRACE_ROOM : 62)
+#endif
 
 /**
  * @brief A (t3, t4) pair of a completed Pdelay exchange: the responder's
@@ -644,7 +646,7 @@ typedef struct {
     uint16_t pathTraceN;           ///< entries in pathTrace
     uint64_t pathTrace[PTP_GPTP_PATH_TRACE_MAX]; ///< its path trace (wire order)
     bool pathTlv;                  ///< its last Announce carried a path trace TLV
-    bool pathFull;                 ///< its Announce has no room for one more clock in a frame
+    bool pathFull;                 ///< its path exceeds local storage; never forward a partial path
     int8_t masterLogAnnounce;      ///< the master's logMessageInterval for Announce
     int8_t masterLogSync;          ///< the master's logMessageInterval for Sync
     uint32_t announceTmr;          ///< ticks since its last Announce

@@ -145,8 +145,8 @@ static void ptp_send_announce_message() {
         const PtpGptpBmcaState *from = &gPtpPorts[ptp_gptp_bridge_slave_port()].gptp.bmca;
         relay_time_flags(&from->flags);
         path = ptp_gptp_bridge_path(&pathN);
-        // no TLV where our clockIdentity would not fit (IEEE 802.1AS-2011 10.3.10.2.1 d))
-        pathFits = !from->pathFull;
+        // An unknown or unretained path must not become a path containing only us.
+        pathFits = from->pathTlv && !from->pathFull;
     }
 #endif
 

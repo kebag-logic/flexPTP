@@ -506,9 +506,9 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     }
 
     const uint8_t *data = pRawMsg->data;
-    uint32_t size = MIN(pHeader->messageLength, pRawMsg->size);
+    uint32_t size = pHeader->messageLength;
 
-    if (size < PTP_PCKT_SIZE_ANNOUNCE) {
+    if (size < PTP_PCKT_SIZE_ANNOUNCE || size > pRawMsg->size || size > MAX_PTP_MSG_SIZE) {
         return;
     }
 
@@ -527,11 +527,29 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     }
 
     // an Announce that has already passed through us is a loop
-    uint64_t path[PTP_GPTP_PATH_TRACE_MAX];
     uint16_t pathN = 0;
-
     uint16_t tlvLen = 0;
-    const uint8_t *tlv = ptp_gptp_find_tlv(data, size, PTP_PCKT_SIZE_ANNOUNCE, PTP_TLV_PATH_TRACE, -1, &tlvLen);
+    const uint8_t *tlv = NULL;
+    uint32_t offset = PTP_PCKT_SIZE_ANNOUNCE;
+
+    while (offset < size) {
+        if (size - offset < 4) {
+            return;
+        }
+        uint16_t type = ptp_gptp_be16(data + offset);
+        uint16_t length = ptp_gptp_be16(data + offset + 2);
+        if (length > size - offset - 4) {
+            return;
+        }
+        if (type == PTP_TLV_PATH_TRACE) {
+            if (tlv != NULL || length % 8 != 0) {
+                return;
+            }
+            tlv = data + offset;
+            tlvLen = length;
+        }
+        offset += 4 + length;
+    }
 
     if (tlv != NULL) {
         uint16_t n = tlvLen / 8;
@@ -545,19 +563,8 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
                 CLILOG(S.logging.info, "Announce discarded: our clockIdentity is in its path trace\n");
                 return;
             }
-
-            if (pathN < PTP_GPTP_PATH_TRACE_MAX) {
-                path[pathN] = id;
-                pathN++;
-            }
         }
-
-        // a trace longer than we keep is kept as none, never cut: a path with
-        // its last hops missing would be a wrong path (as a pathTrace too long
-        // for its frame is not used, IEEE 802.1AS-2020 10.3.9.23 NOTE 2)
-        if (n > PTP_GPTP_PATH_TRACE_MAX) {
-            pathN = 0;
-        }
+        pathN = n <= PTP_GPTP_PATH_TRACE_MAX ? n : 0;
     }
 
     // naming us grandmaster without a path through us: stale or looped too
@@ -611,9 +618,11 @@ void ptp_gptp_bmca_announce_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pH
     B.timeSource = ann.timeSource;
     B.flags = pHeader->flags;
     B.pathTraceN = pathN;
-    memcpy(B.pathTrace, path, pathN * sizeof(uint64_t));
+    if (pathN > 0) {
+        memcpy(B.pathTrace, tlv + 4, pathN * sizeof(uint64_t));
+    }
     B.pathTlv = (tlv != NULL);
-    B.pathFull = (pHeader->messageLength + 8u > 1500u);
+    B.pathFull = (tlvLen / 8 > PTP_GPTP_PATH_TRACE_MAX);
 
     B.masterLogAnnounce = pHeader->logMessagePeriod;
     B.announceTmr = 0;

@@ -24,8 +24,9 @@ extern uint8_t gPtpPort;
 /* 1/32 s: every interval from 125 ms up is a whole number of ticks. */
 #define PTP_HEARTBEAT_TICK_US (31250)
 
-/* Room for a path trace of 21 clocks. */
-#define MAX_PTP_MSG_SIZE (240)
+/* A complete Ethernet payload, including the longest path trace. */
+#define MAX_PTP_MSG_SIZE (1500)
+#define PTP_GPTP_PATH_TRACE_MAX PTP_GPTP_PATH_TRACE_ROOM
 /* 6 s of Syncs at 8 per second, with margin. */
 #define PTP_GPTP_SYNC_HISTORY (64)
 
