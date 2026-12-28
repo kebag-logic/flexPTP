@@ -46,6 +46,13 @@ int64_t flexptp_clock_get(void);
 #define PTP_SET_TUNING(tuning_ppb) flexptp_clock_tune(tuning_ppb)
 /* What the clock of the switch takes (LAN9645X_PTP_RATE_MAX_PPB). */
 #define PTP_TUNING_MAX_PPB (300000.0f)
+/*
+ * Removing an offset changes the rate of the clock, and every Follow_Up
+ * passed on meanwhile carries that rate: about 80 ppm for half a millisecond.
+ * Larger offsets are stepped. A long step of the switch clock lands about a
+ * millisecond off, which a second, exact step then removes.
+ */
+#define PTP_DEFAULT_COARSE_TRIGGER_NS (500000)
 #define PTP_HW_GET_TIME(pt)                                \
     {                                                      \
         int64_t now_ns = flexptp_clock_get();              \
