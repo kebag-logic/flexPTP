@@ -164,14 +164,23 @@ void ptp_gptp_bridge_follow_up(const RawPtpMessage *pRawMsg, const PtpHeader *pH
 
     uint8_t slave = gPtpPort;
     double nrr = S.gptp.pdelay.nrrValid ? S.gptp.pdelay.nrr : 1.0;
+    double rate = S.gptp.rateRatio;
+
+    if (!isfinite(rate) || rate <= 0.0) {
+        sLast.valid = false;
+        return;
+    }
+    double scaled = (rate - 1.0) * TWO_POW_41;
 
     memcpy(sLast.origin, pRawMsg->data + PTP_HEADER_LENGTH, PTP_TIMESTAMP_LENGTH);
     sLast.rx = sRelay.rx;
     sLast.cf = sRelay.cf + scaled_correction(pHeader);
     sLast.linkDelay = (double)S.gptp.pdelay.meanLinkDelay / nrr;
-    sLast.rateRatio = S.gptp.rateRatio;
+    sLast.rateRatio = rate;
     sLast.info = S.gptp.fuInfo;
-    sLast.info.cumulativeScaledRateOffset = (int32_t)floor((sLast.rateRatio - 1.0) * TWO_POW_41);
+    sLast.info.cumulativeScaledRateOffset = scaled >= INT32_MAX ? INT32_MAX
+                                          : scaled <= INT32_MIN ? INT32_MIN
+                                                                : (int32_t)floor(scaled);
     sLast.valid = true;
 
     for (gPtpPort = 0; gPtpPort < FLEXPTP_PORTS; gPtpPort++) {
