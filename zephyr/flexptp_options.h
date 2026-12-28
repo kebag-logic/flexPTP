@@ -44,6 +44,8 @@ int64_t flexptp_clock_get(void);
 #define PTP_SET_CLOCK(s, ns) flexptp_clock_set((int64_t)(s) * 1000000000 + (ns))
 #define PTP_STEP_CLOCK_NS(delta) flexptp_clock_step(delta)
 #define PTP_SET_TUNING(tuning_ppb) flexptp_clock_tune(tuning_ppb)
+/* What the clock of the switch takes (LAN9645X_PTP_RATE_MAX_PPB). */
+#define PTP_TUNING_MAX_PPB (300000.0f)
 #define PTP_HW_GET_TIME(pt)                                \
     {                                                      \
         int64_t now_ns = flexptp_clock_get();              \

@@ -47,6 +47,16 @@ static void ptp_tune_clock(float tuning_ppb) {
     PTP_SET_ADDEND(S.hwclock.addend);                                                                   // write addend into hardware
 #elif defined(PTP_HLT_INTERFACE)
     S.hwclock.tuning_ppb += tuning_ppb;
+#ifdef PTP_TUNING_MAX_PPB
+    // Keep the tuning the clock can apply. A sum beyond its range would hold
+    // the clock at its limit until the excess is unwound, long after the
+    // offset that caused it is gone.
+    if (S.hwclock.tuning_ppb > PTP_TUNING_MAX_PPB) {
+        S.hwclock.tuning_ppb = PTP_TUNING_MAX_PPB;
+    } else if (S.hwclock.tuning_ppb < -PTP_TUNING_MAX_PPB) {
+        S.hwclock.tuning_ppb = -PTP_TUNING_MAX_PPB;
+    }
+#endif
     PTP_SET_TUNING(S.hwclock.tuning_ppb);
 #endif
 }
