@@ -674,7 +674,7 @@ typedef struct {
 
 /**
  * @brief Reverse sync: the recovered clock sent back to a tester, the egress
- * method of Avnu's "802.1AS Recovered Clock Quality Testing".
+ * method of testing the quality of a recovered clock.
  */
 typedef struct {
     bool enabled;         ///< reverseSyncEnabled
