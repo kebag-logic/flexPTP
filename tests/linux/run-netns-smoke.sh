@@ -18,6 +18,8 @@
 #   S.3   the status block counts the slave's clock steps (its lock's time
 #         correction of the 50 ms): twice each, so an even count at rest, at
 #         least 2; the master's 0
+#   S.4   the slave, started under umask 077, publishes a block every user can
+#         read (mode 0644)
 #   G1.4  neither interface has an IPv4 address
 #   G1.3  stdin at end of file, no terminal: under 2 % CPU over 10 s
 #   G1.1  veth1 down for 2 s: the slave keeps running, its status block says
@@ -163,8 +165,12 @@ printf 'ptp gptp nbthresh 100000\nptp priority 100 100\n' > "$TMP/master.cfg"
 "$DAEMON" -i veth0 -s -c "$TMP/master.cfg" -m "$TAG-m" -q </dev/null >"$TMP/master.log" 2>&1 &
 MPID=$!
 
+# under the umask of a login shell that keeps its files to itself (S.4)
+umask_before=$(umask)
+umask 077
 "$DAEMON" -i veth1 -s -O 50000000 -D 20000 -c "$TMP/slave.cfg" -m "$TAG-s" -v </dev/null >"$TMP/slave.log" 2>&1 &
 SPID=$!
+umask "$umask_before"
 
 # ---- S.1 ----
 
@@ -216,6 +222,16 @@ if [ -n "$s" ] && [ "$s" -ge 2 ] && [ $((s % 2)) -eq 0 ] && [ "$m" = 0 ]; then
 	pass "S.3 the status block counts the slave's clock steps: $s, each twice, none in progress; the master's 0"
 else
 	fail "S.3 the status block counts the slave's clock steps (slave steps '$s', master '$m')"
+fi
+
+# ---- S.4 ----
+
+mode=$(stat -c %a "/dev/shm/$TAG-s")
+
+if [ "$mode" = 644 ]; then
+	pass "S.4 the block of a slave started under umask 077 has mode 644"
+else
+	fail "S.4 the block of a slave started under umask 077 has mode 644 (mode $mode)"
 fi
 
 # ---- G1.4 ----
