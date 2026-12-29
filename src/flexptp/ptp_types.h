@@ -508,6 +508,7 @@ typedef enum { PTP_FC_IDLE = 0,                    ///< Fast correction algorith
 } PtpFastCompState;
 
 #define PTP_GPTP_NRR_WINDOW (8)        ///< Pdelay exchanges spanned by a neighborRateRatio measurement
+#define PTP_GPTP_TAKEOVER_WINDOW (20)  ///< Pdelay exchanges spanned by the rate measured for taking over as grandmaster
 #define PTP_GPTP_DELAY_FILTER_LEN (7)  ///< samples in the meanLinkDelay median filter
 /// Path trace entries an Announce of MAX_PTP_MSG_SIZE carries (its 4-octet TLV header, 8 octets each).
 #define PTP_GPTP_PATH_TRACE_ROOM ((MAX_PTP_MSG_SIZE - PTP_PCKT_SIZE_ANNOUNCE - 4) / 8)
@@ -524,6 +525,17 @@ typedef struct {
     TimestampI t3; ///< responseOriginTimestamp (the neighbour's clock)
     TimestampI t4; ///< Pdelay_Resp ingress (our clock)
 } PtpGptpRatePoint;
+
+/**
+ * @brief A completed Pdelay exchange kept for the frequency change we report on taking over as grandmaster: its
+ * (t3, t4) pair, and what our clock's tuning had added to our time at t4 (PtpGptpTuningRecord).
+ */
+typedef struct {
+    TimestampI t3;  ///< responseOriginTimestamp (the neighbour's clock)
+    double cf3Ns;   ///< the Pdelay_Resp_Follow_Up's correctionField, signed, fractional ns included [ns]
+    TimestampI t4;  ///< Pdelay_Resp ingress (our clock)
+    double tunedNs; ///< what the tuning had added to our time at t4, counted from the start of its record [ns]
+} PtpGptpTakeoverPoint;
 
 /**
  * @brief The peer delay mechanism of the port (IEEE 802.1AS-2020 11.2.19).
@@ -545,6 +557,7 @@ typedef struct {
     TimestampI t4;         ///< Pdelay_Resp ingress (our clock)
     int64_t cf2;           ///< correctionField of the Pdelay_Resp (ns)
     int64_t cf3;           ///< correctionField of the Pdelay_Resp_Follow_Up (ns)
+    double cf3Ns;          ///< the same, fractional ns included (ns), for the rate reported on taking over
 
     // ---- scheduling ----
     uint32_t tmr;          ///< ticks since the last request
@@ -555,6 +568,22 @@ typedef struct {
     uint8_t ratePtsHead;   ///< where the next pair goes
     double nrr;            ///< neighborRateRatio
     bool nrrValid;         ///< nrr has been measured
+
+    // ---- the neighbour's rate against our untuned oscillator, for taking over as grandmaster (gptp.c) ----
+    PtpGptpTakeoverPoint takeoverPts[PTP_GPTP_TAKEOVER_WINDOW + 1]; ///< ring of the latest exchanges
+    uint8_t takeoverPtsN;      ///< exchanges in the ring
+    uint8_t takeoverPtsHead;   ///< where the next goes
+    uint8_t takeoverGmPts;     ///< the latest of them taken while we were grandmaster
+    uint32_t takeoverEpoch;    ///< the tuning record their tunedNs count from
+    uint64_t takeoverPeer;     ///< clockIdentity of the responder they come from (wire order)
+    uint16_t takeoverPeerPort; ///< its port number
+    bool takeoverHaveRatio;    ///< takeoverRatio holds
+    double takeoverRatio;      ///< the neighbour's rate over our oscillator's between the last two of them
+    bool completed;            ///< an exchange has completed since the reset
+    bool lastGaveRate;         ///< the last one completed gave a rate (two-step, neighbour rate ratio computed)
+    bool ingressValid;         ///< ingressTunedNs holds for the Pdelay_Resp of the open exchange
+    uint32_t ingressEpoch;     ///< the tuning record ingressTunedNs counts from
+    double ingressTunedNs;     ///< what the tuning had added to our time at its t4, taken as it came [ns]
 
     // ---- neighborPropDelay ----
     int64_t delaySamples[PTP_GPTP_DELAY_FILTER_LEN]; ///< ring of the latest link delays (ns)
@@ -621,6 +650,7 @@ typedef struct {
     int8_t syncLog;                ///< its logMessageInterval
     uint32_t syncTick;             ///< the tick it was received at
     bool syncPending;              ///< a Sync awaits its Follow_Up
+    uint32_t syncGmChanges;        ///< gmChanges when that Sync came
     uint32_t listenTmr;            ///< ticks spent in LISTENING
     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none
     uint32_t gmChanges;            ///< grandmaster changes since start
@@ -681,6 +711,54 @@ typedef struct {
 } PtpGptpSyncHistory;
 
 /**
+ * @brief What our clock's tuning has added to our time: our time runs at the oscillator's x (1 + tuning), so from
+ * sinceNs on each ns of our time holds tuning / (1 + tuning) ns of tuning. Kept from the tunings the servo applies
+ * and when they take effect; it starts anew on any tuning it did not see.
+ */
+typedef struct {
+    bool valid;       ///< the record holds
+    uint32_t epoch;   ///< counts its starts: tunedNs from two of them do not compare
+    int64_t sinceNs;  ///< our time the present tuning took effect at [ns]
+    double tuningPpb; ///< the present tuning [ppb]
+    double tunedNs;   ///< what the tuning had added to our time by sinceNs, since the record started [ns]
+    bool havePrevious;        ///< the tuning before the present one is kept too
+    int64_t previousSinceNs;  ///< our time it took effect at [ns]
+    double previousTuningPpb; ///< that tuning [ppb]
+    double previousTunedNs;   ///< what the tuning had added to our time by previousSinceNs [ns]
+} PtpGptpTuningRecord;
+
+/**
+ * @brief Our time base's rate against the neighbour's clock, measured from the Pdelay exchanges of our latest period
+ * as grandmaster and kept as it was when that period ended: the neighbour's rate over our time as it ran then, the
+ * tuning included. It holds for that neighbour (port), our time base (timeBaseEpoch) and that period (gmPeriod) only,
+ * and is used once, when we next take over.
+ */
+typedef struct {
+    bool valid;             ///< measured
+    uint64_t peer;          ///< clockIdentity of the neighbour it was measured against (wire order)
+    uint16_t peerPort;      ///< its port number
+    uint32_t timeBaseEpoch; ///< S.gptp.timeBaseEpoch when measured
+    uint32_t gmPeriod;      ///< S.gptp.gmPeriod when measured
+    double nrrPpb;          ///< the neighbour's rate over our time as it ran, less 1 [ppb]
+    double tuningPpb;       ///< our clock's tuning then [ppb] (logged only: it is in nrrPpb)
+    uint8_t exchanges;      ///< Pdelay exchanges it was fitted over
+} PtpGptpGmRate;
+
+/**
+ * @brief The grandmaster's rate against the sending port's clock (IEEE 802.1AS-2020 11.4.4.3.6), from the
+ * information TLV of a Follow_Up matched to its Sync, for the rate reported on taking over only (the servo does not
+ * read it).
+ */
+typedef struct {
+    bool valid;                         ///< taken
+    int32_t cumulativeScaledRateOffset; ///< as on the wire
+    uint64_t gmIdentity;                ///< the grandmaster followed then (wire order)
+    uint32_t gmChanges;                 ///< the BMCA's grandmaster change count when its Sync came
+    uint64_t sender;                    ///< clockIdentity of the port that sent it (wire order)
+    uint16_t senderPort;                ///< its port number
+} PtpGptpSourceRate;
+
+/**
  * @brief IEEE 802.1AS (gPTP) time-aware end station state of the port.
  */
 typedef struct {
@@ -717,6 +795,13 @@ typedef struct {
     // ---- our time base as grandmaster (IEEE 802.1AS-2011 10.2.8.2.1 j)-l), 11.4.4.3.7-11.4.4.3.9) ----
     PtpGptpFollowUpInfo ownInfo; ///< the Follow_Up information TLV we send as grandmaster
     PtpGptpSyncHistory syncHist; ///< the last sync information followed as a slave, for the change on taking over
+    uint16_t syncRateN;          ///< the latest of them that may tell the rate reported on taking over
+    PtpGptpTuningRecord tuningRec; ///< what the tuning added to our time, for the change on taking over
+    double ownTuningPpb;           ///< our clock's tuning while we were last grandmaster: our time base's rate [ppb]
+    uint32_t timeBaseEpoch;        ///< counts the resets that start our time base over (its tuning back to 0)
+    uint32_t gmPeriod;             ///< counts the times we took over as grandmaster
+    PtpGptpGmRate gmRate;          ///< our time base's rate as grandmaster against the neighbour, kept
+    PtpGptpSourceRate sourceRate;  ///< the grandmaster's rate against the neighbour, from matched sync information
 } PtpGptpState;
 
 #define PTP_LINK_SPEED_LATENCIES (4) ///< link speeds that may have latencies of their own
