@@ -37,7 +37,7 @@ NRR_TOL_PPM = 1.0                # neighborRateRatio against the known rates
 MLD_MAX_NS = 100_000             # a sane link delay on veth, software timestamps
 MLD_AGREE_NS = 50_000            # DUT's meanLinkDelay against the tester's own
 TE_AGREE_NS = 50_000             # time errors seen three ways must agree within this
-RESP_TURNAROUND_MAX_S = 0.010    # Pdelay_Req in to Pdelay_Resp out (Avnu)
+RESP_TURNAROUND_MAX_S = 0.010    # Pdelay_Req in to Pdelay_Resp out
 
 MASTER_WITHIN_S = 15.0           # alone, the DUT becomes grandmaster within
 SLAVE_WITHIN_S = 15.0            # with a better grandmaster, SLAVE within

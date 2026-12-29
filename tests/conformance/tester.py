@@ -14,7 +14,7 @@ it and can be combined:
     PdelayInitiator  measures the peer's responder
     ReverseSyncReceiver
                      pairs Sync/Follow_Up of the reverse sync domain and gives
-                     the time error of the sender (Avnu egress method)
+                     the time error of the sender (egress method)
     send_signaling() a message interval request
 
 The receive thread runs the roles' handlers; a handler may send.
