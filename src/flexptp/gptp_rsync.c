@@ -1,9 +1,8 @@
 /* (C) Kebag-Logic, 2026 */
 
-// Reverse sync: the egress method of Avnu's "802.1AS Recovered Clock Quality
-// Testing" (and of the IEEE 802.1 proposal it comes from). A second,
-// static-master instance on the same port sends the recovered clock back to a
-// directly attached tester:
+// Reverse sync: the egress method of an IEEE 802.1 proposal for testing the
+// quality of a recovered clock. A second, static-master instance on the same
+// port sends the recovered clock back to a directly attached tester:
 //
 //   - two-step Sync/Follow_Up on reverseSyncDomain, which must differ from
 //     the measured domain; no Announce, no BMCA;
