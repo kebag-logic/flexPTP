@@ -96,6 +96,8 @@ The flexPTP library expects (only!) the below message transception related funct
 
 Finally, it's also the job of the NSD module to make the received messages available to the flexPTP core. This is done by calling the `ptp_receive_enqueue()` function with the proper parameters: data, size and ingress timestamp split into seconds and nanoseconds field.
 
+The functions behind `PTP_SET_CLOCK()` and `PTP_STEP_CLOCK_NS()` should call `ptp_clock_step_count()` (clock_steps.h) twice: just before they step the clock and once it is done. The peer delay code then drops an exchange that spans a step. Without these calls such an exchange is wrong by the step. nsd_linux.c does it.
+
 Inherently, the fetching and exchanging of the ingress and egress timestamps with the flexPTP core fall also in the scope of the NSD module.
 
 <sup>1</sup> _This function signature has changed._

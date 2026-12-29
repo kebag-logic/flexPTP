@@ -23,7 +23,7 @@ TXTS := $(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_txts.c
 
 # the core's units on the peer delay path, built as the library is, with the
 # daemon's options (linux/flexptp_options.h)
-PDELAY_UNITS := $(addprefix $(TOP)/src/flexptp/,gptp_pdelay.c msg_utils.c timeutils.c gptp_status.c format_utils.c)
+PDELAY_UNITS := $(addprefix $(TOP)/src/flexptp/,gptp_pdelay.c clock_steps.c msg_utils.c timeutils.c gptp_status.c format_utils.c)
 PDELAY_FLAGS := -std=gnu11 -O2 -D_GNU_SOURCE=1 -I$(TOP)/src -I$(TOP)/linux
 
 all: check
@@ -137,10 +137,36 @@ header-units: $(O)/test_header_flags
 
 .PHONY: header-units
 
-HEADER_UNITS := $(addprefix $(TOP)/src/flexptp/,msg_utils.c timeutils.c format_utils.c gptp.c)
+HEADER_UNITS := $(addprefix $(TOP)/src/flexptp/,clock_steps.c msg_utils.c timeutils.c format_utils.c gptp.c)
 
 $(O)/test_header_flags: test_header_flags.c $(wildcard $(TOP)/src/flexptp/*.[ch])
 	@mkdir -p $(O)/header
 	cd $(O)/header && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(HEADER_UNITS)
 	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -Wall -Wextra -ffunction-sections -fdata-sections -o $@ \
 		test_header_flags.c $(addprefix $(O)/header/,$(notdir $(HEADER_UNITS:.c=.o))) -Wl,--gc-sections -lm
+
+# our clock stepped during a peer delay exchange, which unit runs too: both sides of it are built into the test itself
+unit: step-units
+
+step-units: $(O)/test_pdelay_step $(O)/test_driver_steps
+	$(O)/test_pdelay_step
+	$(O)/test_driver_steps
+
+.PHONY: step-units
+
+STEP_UNITS := $(addprefix $(TOP)/src/flexptp/,clock_steps.c msg_utils.c timeutils.c format_utils.c gptp.c)
+
+$(O)/test_pdelay_step: test_pdelay_step.c $(wildcard $(TOP)/src/flexptp/*.[ch]) \
+		$(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_steps.h
+	@mkdir -p $(O)/step
+	cd $(O)/step && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(STEP_UNITS)
+	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -Wall -Wextra -ffunction-sections -fdata-sections -o $@ \
+		test_pdelay_step.c $(addprefix $(O)/step/,$(notdir $(STEP_UNITS:.c=.o))) -Wl,--gc-sections -lm
+
+# the driver itself, its system calls answered by the test
+DRIVER_DIR := $(TOP)/src/flexptp/port/example_netstack_drivers
+
+$(O)/test_driver_steps: test_driver_steps.c $(wildcard $(DRIVER_DIR)/nsd_linux*.[ch]) $(TOP)/src/flexptp/clock_steps.c
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -I$(DRIVER_DIR) -Wall -Wextra -ffunction-sections -fdata-sections \
+		-o $@ test_driver_steps.c $(TOP)/src/flexptp/clock_steps.c -Wl,--gc-sections -lm -lpthread

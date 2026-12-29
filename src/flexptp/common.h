@@ -28,6 +28,7 @@ void ptp_send_delay_req_message();
 
 /**
  * Send PDelay_Resp_Follow_Up based on already transmitted PDelay_Resp message.
+ * Not sent if the clock was stepped since the PDelay_Req came.
  *
  * @param pMsg pointer to the PDelay_Resp message that forms the base of the Pdelay_Resp_Follow_Up message
  */

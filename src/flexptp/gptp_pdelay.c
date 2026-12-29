@@ -16,6 +16,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "clock_steps.h"
 #include "event.h"
 #include "msg_utils.h"
 #include "ptp_core.h"
@@ -351,6 +352,8 @@ static bool pdelay_send_req(void) {
     msg.tx_mc = PTP_MC_EVENT;
     msg.tx_mt = PTP_MT_PDelay_Req;
     msg.ttl = FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS;
+
+    PD.reqClockSteps = ptp_clock_steps();
 
     // nothing of the new request has arrived yet
     PD.inFlight = true;
@@ -740,6 +743,15 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
 
         // the exchange is done already (one-step), or was abandoned
         if (!PD.inFlight) {
+            return;
+        }
+
+        // our clock was stepped between t1 and t4: t4 - t1 is off by the step. The exchange is abandoned, not counted
+        // lost, as the neighbour did answer.
+        if (!ptp_clock_not_stepped(PD.reqClockSteps, pRawMsg->clockSteps)) {
+            PD.inFlight = false;
+            CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+            CLILOG(S.logging.info, "Pdelay_Req #%u: not used, the clock was stepped since\n", (unsigned)PD.seq);
             return;
         }
 

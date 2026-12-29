@@ -88,6 +88,13 @@ done, so the count is odd while one is in progress. A reader that stamps with th
 measures now and then, learns of a step at the sample it happens, with one load, and not at its next
 measurement: milan-mediad sets tu from it (IEEE 1722-2016 4.4.4.7). A flexptpd without it leaves the word 0.
 
+The core has a count of its own by the same rule (`clock_steps.h`), and uses no peer delay exchange across a step.
+It sees every step this daemon makes: at start, by the servo, by a command. A step made by another program is not
+seen, as the kernel does not tell of it: nothing else may set this clock.
+
+A hardware timestamp is older than the driver's read of it. A message that came up to 10 ms after a step is
+therefore taken as one from before it, and a Pdelay_Req among them is not answered in full.
+
 The daemon polls the core's snapshot every 20 ms and rewrites the block whenever `PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, 32 times a second).
 
 It removes the block on a clean exit.
@@ -135,7 +142,8 @@ These match IEEE 802.1AS-2020 10.7.2.1 and 11.5.2.1 mean intervals.
 make -C tests/linux check      # both of the below
 make -C tests/linux unit       # the transmit timestamp matcher: out of order, duplicate, late, lost, full;
                                # a negative link delay: -80, -1 and 0 ns kept signed and asCapable;
-                               # below the floor (-150 ns) asCapable cleared, the delay still signed
+                               # below the floor (-150 ns) asCapable cleared, the delay still signed;
+                               # our clock stepped during a peer delay exchange, on either side of it: never used
 make -C tests/linux netns      # two daemons over veth in unshare -rn (no root needed)
 ```
 

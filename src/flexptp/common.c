@@ -1,5 +1,6 @@
 #include "common.h"
 
+#include "clock_steps.h"
 #include "msg_buf.h"
 
 #include <string.h>
@@ -69,6 +70,14 @@ void ptp_send_delay_req_message() {
 }
 
 void ptp_send_pdelay_resp_follow_up(const RawPtpMessage *pMsg) {
+    // The neighbour takes t3 - t2 as the time we held its request. A step of our clock between the two would go into
+    // it whole: the answer stays without its t3, and the neighbour counts one lost response.
+    if (!ptp_clock_not_stepped(pMsg->clockSteps, ptp_clock_steps())) {
+        CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+        CLILOG(S.logging.info, "Pdelay_Resp not completed: the clock was stepped since the Pdelay_Req.\n");
+        return;
+    }
+
     // fetch header from sent PDelay_Resp message
     PtpHeader header;
     ptp_extract_header(&header, pMsg->data);
@@ -139,6 +148,7 @@ void ptp_send_pdelay_resp(const RawPtpMessage *pMsg) {
     // setup packet
     pdelRespMsg.tag = RPMT_RANDOM;
     pdelRespMsg.size = PTP_PCKT_SIZE_PDELAY_RESP;
+    pdelRespMsg.clockSteps = pMsg->clockSteps; // t2's, for the Follow_Up
     pdelRespMsg.pTxCb = ptp_send_pdelay_resp_follow_up;
     pdelRespMsg.tx_dm = PTP_DM_P2P;
     pdelRespMsg.tx_mc = PTP_MC_EVENT;

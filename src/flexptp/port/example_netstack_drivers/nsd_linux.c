@@ -1,9 +1,11 @@
+#include "../../clock_steps.h"
 #include "../../network_stack_driver.h"
 
 #include "../../ptp_defs.h"
 #include "../../task_ptp.h"
 
 #include "nsd_linux.h"
+#include "nsd_linux_steps.h"
 #include "nsd_linux_txts.h"
 
 #include <arpa/inet.h>
@@ -92,6 +94,8 @@ static int64_t vclock_rt_base = 0;        // CLOCK_REALTIME at the last rebase [
 static int64_t vclock_initial_offset = 0; // the offset given at start [ns]
 static double vclock_drift_ppb = 0.0;     // free-running frequency error
 static double vclock_tuning_ppb = 0.0;    // the servo's tuning
+
+static _Atomic int64_t last_step_ns = INT64_MIN; // when the last step of the clock was done [CLOCK_MONOTONIC]
 
 // transception management
 static int notif_q[2] = {-1, -1};    // notification queue
@@ -880,6 +884,25 @@ static void drain_error_queue(int fd) {
 }
 
 /**
+ * When the kernel stamped a message, on CLOCK_MONOTONIC: now, less its age by the software receive timestamp.
+ * CLOCK_REALTIME may be set meanwhile, and an age that cannot be is taken as STEPS_OLDEST_NS.
+ */
+static int64_t kernel_receipt_ns(struct msghdr *pMsg) {
+    int64_t now = clock_ns(CLOCK_MONOTONIC);
+    int64_t swRt;
+
+    if (find_sw_timestamp(pMsg, &swRt)) {
+        int64_t age = clock_ns(CLOCK_REALTIME) - swRt;
+
+        if ((age >= 0) && (age <= STEPS_OLDEST_NS)) {
+            return now - age;
+        }
+    }
+
+    return now - STEPS_OLDEST_NS;
+}
+
+/**
  * Hand every received message on a socket to the core.
  *
  * @param fd socket
@@ -901,6 +924,13 @@ static void receive_messages(int fd, bool needTs) {
         ssize_t size = recvmsg(fd, &msg, MSG_DONTWAIT);
         if (size < 0) {
             break;
+        }
+
+        // read before the timestamp is converted. The hardware's is older; the virtual clock's is made below, on the
+        // time scale of that moment
+        uint32_t steps = ptp_clock_steps();
+        if (!sw_mode) {
+            steps = steps_at_receipt(steps, atomic_load(&last_step_ns), kernel_receipt_ns(&msg));
         }
 
         struct timespec ts;
@@ -939,7 +969,7 @@ static void receive_messages(int fd, bool needTs) {
 
         CLILOG(LINUX_NSD_TS_DEBUG, "RX TS: %u.%09u\n", sec, ns);
 
-        ptp_receive_enqueue(buf, (uint32_t)size, sec, ns, TP);
+        ptp_receive_enqueue_steps(buf, (uint32_t)size, sec, ns, TP, steps);
     }
 }
 
@@ -1335,6 +1365,12 @@ void linux_nsd_set_step_hook(LinuxStepHook hook) {
 }
 
 static void step_notify(bool done) {
+    // the time first: whoever reads the count after the step finds it
+    if (done) {
+        atomic_store(&last_step_ns, clock_ns(CLOCK_MONOTONIC));
+    }
+    ptp_clock_step_count();
+
     LinuxStepHook hook = atomic_load(&step_hook);
 
     if (hook != NULL) {

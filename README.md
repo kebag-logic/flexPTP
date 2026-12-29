@@ -38,12 +38,18 @@ Other profiles retain upstream behavior. The 802.1AS layer requires majorSdoId 1
     and `nbthresh` take a whole number of nanoseconds and refuse anything else.
 
     The floor judges the median of the last 7 exchanges, as the threshold
-    does, so one exchange across a clock step does not drop the port. From a
+    does, so one bad exchange does not drop the port. From a
     full history the 4th exchange below the floor clears asCapable, and the
     4th back at or above it restores it. The exchanges below it are answered
     and measured as any other. The delay stays signed in the slave's
     correction and in the status block; `ptp gptp status` counts the exchanges
     below the floor, and the log has one line each time the median crosses it.
+  - No exchange across a step of our own clock, as its times are on two time
+    scales. A neighbour's Pdelay_Req gets its Pdelay_Resp but no Follow_Up,
+    which the neighbour counts as one lost response. A request of ours is
+    dropped, and not counted lost.
+
+    The port's driver counts the steps (`clock_steps.h`); `nsd_linux.c` does.
 - **The BMCA of a one-port end station** (clause 10): the 802.1AS priority
   vector.
   - As grandmaster, a clock of unknown quality: clockAccuracy 0xFE and
