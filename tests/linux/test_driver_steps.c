@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright Kebag-Logic, 2026
 //
-// test_driver_steps.c - the Linux driver and the steps of its clock (clock_steps.h, nsd_linux_steps.h), its system calls
-// answered here by clocks the test moves.
+// test_driver_steps.c - the Linux driver and the steps of its clock (clock_steps.h), its system calls answered here by
+// clocks the test moves.
 //
 // The count handed to the core with a message is compared with the truth, which only the test knows: does the
-// timestamp still go with the clock as it is, and with one taken before? The driver may refuse a good timestamp just
-// after a step, and never lets a bad one pass.
+// timestamp still go with the clock as it is, and with one taken before? The driver refuses every timestamp for
+// LINUX_STAMP_TO_DRIVER_NS after a step, good or bad, and never lets a bad one pass.
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -29,16 +29,19 @@ static int64_t sMonoNs = 1000 * SEC;       // CLOCK_MONOTONIC, and true time
 static int64_t sRealOff = 5000 * SEC;      // CLOCK_REALTIME less that
 static int64_t sPhcOff = 1700000000 * SEC; // the PHC less that
 static bool sRefuse;                       // the PHC takes no setting
-static bool sBlind;                        // the PHC cannot be read
 
 // ---- the driver's calls: at each of them another thread may get in between ----
 
 static void in_between(void);
+static void read_it(void);
+
+static bool sReadInStep; // the message is read as the step's own thread asks for the time
 
 static int test_gettime(clockid_t c, struct timespec *t) {
     in_between();
-    if ((c == PHC_ID) && sBlind) {
-        return -1;
+    if (sReadInStep) {
+        sReadInStep = false;
+        read_it();
     }
     int64_t ns = sMonoNs + ((c == PHC_ID) ? sPhcOff : (c == CLOCK_REALTIME) ? sRealOff : 0);
     *t = (struct timespec){ns / SEC, ns % SEC};
@@ -180,7 +183,6 @@ static int sAt[PARTS] = {-1, -1, -1}; // the point at which each part is done
 static int sPoint = -1;               // the one reached, -1 outside the test
 static int sPart;                     // the next part
 static int64_t sDelta;
-static StepBegun sBegun;
 
 static void reach(int point) {
     while ((sPart < PARTS) && (sAt[sPart] <= point)) {
@@ -188,7 +190,7 @@ static void reach(int point) {
         int was = sPoint;
         sPoint = -1; // the driver's calls in here are the other thread's
         if (part == BEGIN) {
-            sBegun = step_begin();
+            step_notify(false);
         } else if (part == CHANGE) {
             if (sw_mode) {
                 vclock_v_base += sDelta;
@@ -196,7 +198,7 @@ static void reach(int point) {
                 sPhcOff += sDelta;
             }
         } else {
-            step_end(&sBegun);
+            step_notify(true);
         }
         sPoint = was;
     }
@@ -211,12 +213,12 @@ static void in_between(void) {
 
 static unsigned sPoints; // the most points seen
 
-/// Points: 0 before the message is stamped, 1 after it, then one at each of the driver's calls. Returns if it was taken.
-static bool step_in_parts(int begin, int change, int end, int64_t delta, bool another) {
+/// Points: 0 before the message is stamped, 1 after it, then one at each of the driver's calls.
+static void step_in_parts(int begin, int change, int end, int64_t delta, int64_t another_ns) {
     sMonoNs += 10 * SEC;
-    if (another) { // done 5 ms before
+    if (another_ns > 0) { // another step was done so long ago
         linux_step_time(MS);
-        sMonoNs += 5 * MS;
+        sMonoNs += another_ns;
     }
     sAt[BEGIN] = begin;
     sAt[CHANGE] = change;
@@ -245,7 +247,6 @@ static bool step_in_parts(int begin, int change, int end, int64_t delta, bool an
         printf("       step %+" PRId64 " ns begun at point %d, made at %d, done at %d\n", delta, begin, change, end);
         failures++;
     }
-    return taken();
 }
 
 static void test_every_interleaving(const char *mode) {
@@ -257,15 +258,16 @@ static void test_every_interleaving(const char *mode) {
     for (unsigned i = 0; i < sizeof(STEPS) / sizeof(STEPS[0]); i++) {
         for (int b = 0; b <= 12; b++) {
             for (int c = b; c <= 12; c++) {
-                for (int e = c; e <= 12; e++, n += 2) {
-                    step_in_parts(b, c, e, STEPS[i], false);
-                    step_in_parts(b, c, e, STEPS[i], true);
+                for (int e = c; e <= 12; e++, n += 3) {
+                    step_in_parts(b, c, e, STEPS[i], 0);
+                    step_in_parts(b, c, e, STEPS[i], 5 * MS);
+                    step_in_parts(b, c, e, STEPS[i], LINUX_STAMP_TO_DRIVER_NS);
                 }
             }
         }
     }
     char what[160];
-    snprintf(what, sizeof(what), "%s: a step in every order with the read, alone or 5 ms after another, %u cases: no bad timestamp taken", mode, n);
+    snprintf(what, sizeof(what), "%s: a step in every order with the read, alone or soon after another, %u cases: no bad timestamp taken", mode, n);
     check(failures == before, what);
     check((sPoints > 3) && (sPoints < 12), "the orders cover every call the driver makes");
 }
@@ -287,47 +289,48 @@ static bool step_and_read(int64_t delta, int64_t after_ns, int64_t wait_ns) {
         sMonoNs += wait_ns;
     }
     read_it();
-    if (taken() && !goes_with(sPhcOff)) {
-        check(false, "a bad timestamp taken");
-    }
     return taken();
 }
 
 static void test_chosen(void) {
-    static const int64_t YEARS = 50LL * 365 * 86400 * SEC;
+    static const int64_t STEPS[] = {MS, -MS, 1500 * MS, -1500 * MS, -50LL * 365 * 86400 * SEC, 50LL * 365 * 86400 * SEC};
+    bool ok = true;
 
-    check(!step_and_read(1500 * MS, -10 * US, 11 * MS), "+1.5 s, stamped 10 us before it, read 11 ms later: not taken");
-    check(!step_and_read(-MS, -10 * US, 30 * US), "-1 ms, stamped 10 us before it, read 30 us later: not taken");
-    check(!step_and_read(-MS, -300 * US, 11 * MS), "-1 ms, stamped 300 us before it, read 11 ms later: not taken");
-    check(!step_and_read(-MS, -300 * US, 950 * MS), "-1 ms, stamped 300 us before it, read 950 ms later: not taken");
-    check(!step_and_read(-MS, 500 * US, 30 * US), "-1 ms, stamped 500 us after it, a time the clock shows twice: not taken");
-    check(step_and_read(-MS, 1100 * US, 30 * US), "-1 ms, stamped 1.1 ms after it: taken");
-    check(step_and_read(MS, 10 * US, 30 * US), "+1 ms, stamped 10 us after it: taken");
-    check(step_and_read(1500 * MS, 10 * US, 30 * US), "+1.5 s, stamped 10 us after it: taken");
-    check(!step_and_read(-800 * MS, 700 * MS, 30 * US), "-0.8 s, stamped 700 ms after it, a time shown twice: not taken");
-    check(step_and_read(-800 * MS, 801 * MS, 30 * US), "-0.8 s, stamped 801 ms after it: taken");
-    check(!step_and_read(-1500 * MS, -10 * US, 30 * US), "-1.5 s, stamped 10 us before it: not taken");
-    check(step_and_read(-1500 * MS, 10 * US, 30 * US), "-1.5 s, stamped 10 us after it: taken, as it would be 1.5 s old");
-    check(step_and_read(YEARS, 10 * US, 30 * US), "+50 years, stamped 10 us after it: taken");
-    check(!step_and_read(-YEARS, -10 * US, 30 * US), "-50 years, stamped 10 us before it: not taken");
-    check(step_and_read(-YEARS, 10 * US, 30 * US), "-50 years, stamped 10 us after it: taken");
-
-    step_and_read(-MS, 2 * MS, 30 * US);
-    unsigned n = 0;
-    for (int i = 0; i < 8; i++) {
-        sMonoNs += 125 * MS;
-        stamp();
-        sMonoNs += 30 * US;
-        read_it();
-        n += taken();
+    for (unsigned i = 0; i < sizeof(STEPS) / sizeof(STEPS[0]); i++) {
+        ok &= !step_and_read(STEPS[i], -10 * US, 30 * US);
+        ok &= !step_and_read(STEPS[i], -10 * US, LINUX_STAMP_TO_DRIVER_NS);
+        ok &= !step_and_read(STEPS[i], 10 * US, 30 * US);
+        ok &= !step_and_read(STEPS[i], 0, LINUX_STAMP_TO_DRIVER_NS - 10 * US);
+        ok &= step_and_read(STEPS[i], 0, LINUX_STAMP_TO_DRIVER_NS);
+        ok &= step_and_read(STEPS[i], LINUX_STAMP_TO_DRIVER_NS, 30 * US);
     }
-    check(n == 8, "8 messages a second after a step: all taken");
+    check(ok, "1 ms, 1.5 s and 50 years, both ways: refused until 100 ms after the step, whichever side the stamp is from");
 
     sMonoNs += 10 * SEC;
     stamp();
     sMonoNs += 900 * MS;
     read_it();
     check(taken(), "no step, read 900 ms after its timestamp: taken");
+
+    // the clock moves at the end of a step that takes 5 ms
+    sMonoNs += 10 * SEC;
+    step_notify(false);
+    sMonoNs += 5 * MS;
+    stamp();
+    sPhcOff += MS;
+    step_notify(true);
+    sMonoNs += LINUX_STAMP_TO_DRIVER_NS - 1 * MS;
+    read_it();
+    check(!taken(), "a long step, stamped just before the clock moves, read 99 ms later: not taken");
+
+    // the step is made, and its time is being kept
+    sMonoNs += 10 * SEC;
+    step_notify(false);
+    stamp();
+    sPhcOff += MS;
+    sReadInStep = true;
+    step_notify(true);
+    check(!sReadInStep && !taken(), "read while the step's time is being kept: not taken");
 
     // the system's time is set while a message waits: it plays no part
     sMonoNs += 10 * SEC;
@@ -337,31 +340,27 @@ static void test_chosen(void) {
     sMonoNs += 21 * MS;
     read_it();
     check(!taken(), "a step, and the system's time set back, while it waits: not taken");
+}
 
-    sMonoNs += 10 * SEC;
-    sBlind = true;
-    linux_step_time(MS);
-    sBlind = false;
-    sMonoNs += MS;
-    stamp();
-    read_it();
-    check(!taken(), "the PHC not readable around the step: not taken");
-    sMonoNs += STEPS_OLDEST_NS;
-    stamp();
-    read_it();
-    check(taken(), "and taken again 1 s later");
+/// Requests `every_ns` apart, a step at each ms between two of them: the most that one step refuses.
+static unsigned most_refused(int64_t every_ns) {
+    unsigned most = 0;
 
-    for (int i = 0; i <= STEPS_KEPT; i++) {
-        linux_step_time(MS);
-        sMonoNs += MS;
+    for (int64_t phase = 0; phase < every_ns; phase += MS) {
+        sMonoNs += 10 * SEC;
+        unsigned n = 0;
+        linux_step_time(-1500 * MS);
+        sMonoNs += phase;
+        for (int i = 0; i < 40; i++, sMonoNs += every_ns) {
+            stamp();
+            sMonoNs += 30 * US;
+            read_it();
+            sMonoNs -= 30 * US;
+            n += !taken();
+        }
+        most = (n > most) ? n : most;
     }
-    stamp();
-    read_it();
-    check(!taken(), "more steps than are kept, within 1 s: not taken");
-    sMonoNs += STEPS_OLDEST_NS;
-    stamp();
-    read_it();
-    check(taken(), "and taken again 1 s later");
+    return most;
 }
 
 // ---- many steps and messages at random ----
@@ -376,11 +375,11 @@ static uint32_t rnd(uint32_t n) {
 
 static void test_random(void) {
     static const int64_t SIZES[] = {2 * US, 150 * US, MS, 30 * MS, 400 * MS, 1500 * MS, 40 * SEC};
-    int64_t start = sPhcOff;
-    unsigned good = 0, refused = 0, stale = 0, bad = 0;
+    int64_t start = sPhcOff, lastStep = INT64_MIN;
+    unsigned good = 0, stale = 0, wrong = 0;
 
     for (int i = 0; i < 300000; i++) {
-        sMonoNs += (rnd(4) == 0) ? 3 * SEC : rnd(300) * MS;
+        sMonoNs += rnd(300) * MS;
         unsigned before = rnd(3), during = rnd(3);
         for (unsigned k = 0; k < before + during; k++) {
             if (k == before) {
@@ -388,23 +387,24 @@ static void test_random(void) {
             }
             int64_t d = SIZES[rnd(7)] + rnd(1000);
             linux_step_time((sPhcOff > start) ? -d : d);
-            sMonoNs += rnd(2) ? rnd(2000) * US : rnd(400) * MS;
+            lastStep = sMonoNs;
+            sMonoNs += rnd(100000 / (during ? during : 1)) * US; // no message waits longer than it may
         }
         if (during == 0) {
+            sMonoNs += rnd(150) * MS;
             stamp();
-            sMonoNs += rnd(20) * US;
+            sMonoNs += rnd(100000) * US;
         }
         read_it();
         bool fits = goes_with(sPhcOff);
-        bad += taken() && !fits;
-        good += taken() && fits;
-        refused += !taken() && fits;
+        wrong += (taken() && !fits) || (taken() != (sMonoNs >= lastStep + LINUX_STAMP_TO_DRIVER_NS));
+        good += taken();
         stale += !fits;
     }
     char what[200];
-    snprintf(what, sizeof(what), "300000 messages among steps: %u good ones taken, %u refused, of %u bad ones %u taken", good,
-             refused, stale, bad);
-    check((bad == 0) && (good > 50000) && (stale > 100000), what);
+    snprintf(what, sizeof(what), "300000 messages among steps, %u taken, %u stamped before a step: %u judged wrongly", good, stale,
+             wrong);
+    check((wrong == 0) && (good > 50000) && (stale > 100000), what);
 }
 
 int main(void) {
@@ -425,16 +425,19 @@ int main(void) {
 
     test_chosen();
     test_every_interleaving("hardware");
+    check(most_refused(SEC) == 1, "one request a second: a step refuses one at most");
+    check(most_refused(125 * MS) == 1, "8 requests a second: a step refuses one at most");
     test_random();
 
     linux_nsd_set_sw_mode(0, 0.0);
     test_every_interleaving("software");
     sMonoNs += 10 * SEC;
     linux_step_time(-MS);
+    sMonoNs += LINUX_STAMP_TO_DRIVER_NS;
     stamp();
     sMonoNs += 20 * US;
     read_it();
-    check(taken() && goes_with(clock_off()), "software: stamped and read just after a step: taken");
+    check(taken() && goes_with(clock_off()), "software: stamped and read 100 ms after a step: taken");
 
     printf("test_driver_steps: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 

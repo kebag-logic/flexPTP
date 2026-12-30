@@ -157,17 +157,16 @@ step-units: $(O)/test_pdelay_step $(O)/test_driver_steps
 STEP_UNITS := $(addprefix $(TOP)/src/flexptp/,clock_steps.c msg_utils.c timeutils.c format_utils.c gptp.c)
 
 $(O)/test_pdelay_step: test_pdelay_step.c $(wildcard $(TOP)/src/flexptp/*.[ch]) \
-		$(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux_steps.h
+		$(TOP)/src/flexptp/port/example_netstack_drivers/nsd_linux.h
 	@mkdir -p $(O)/step
 	cd $(O)/step && $(CC) $(PDELAY_FLAGS) -ffunction-sections -fdata-sections -c $(STEP_UNITS)
 	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -Wall -Wextra -ffunction-sections -fdata-sections -o $@ \
 		test_pdelay_step.c $(addprefix $(O)/step/,$(notdir $(STEP_UNITS:.c=.o))) -Wl,--gc-sections -lm
 
-# the driver itself, its system calls answered by the test. A clock read that fails is one of them: linux_get_time()
-# then goes on with a time never set, which is another matter
+# the driver itself, its system calls answered by the test
 DRIVER_DIR := $(TOP)/src/flexptp/port/example_netstack_drivers
 
 $(O)/test_driver_steps: test_driver_steps.c $(wildcard $(DRIVER_DIR)/nsd_linux*.[ch]) $(TOP)/src/flexptp/clock_steps.c
 	@mkdir -p $(O)
-	$(CC) $(PDELAY_FLAGS) -I$(DRIVER_DIR) -Wall -Wextra -Wno-maybe-uninitialized -ffunction-sections \
-		-fdata-sections -o $@ test_driver_steps.c $(TOP)/src/flexptp/clock_steps.c -Wl,--gc-sections -lm -lpthread
+	$(CC) $(PDELAY_FLAGS) -I$(DRIVER_DIR) -Wall -Wextra -ffunction-sections -fdata-sections \
+		-o $@ test_driver_steps.c $(TOP)/src/flexptp/clock_steps.c -Wl,--gc-sections -lm -lpthread

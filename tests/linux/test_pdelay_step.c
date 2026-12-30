@@ -20,7 +20,7 @@
 #include "common.c"
 #include "gptp_pdelay.c"
 
-#include "port/example_netstack_drivers/nsd_linux_steps.h"
+#include "port/example_netstack_drivers/nsd_linux.h"
 
 static int failures;
 
@@ -83,17 +83,15 @@ int flexptpd_printf(const char *fmt, ...) {
 // ---- our clock, and the driver ----
 
 static int64_t sPhcOffsetNs = 1700000000000000000; // the clock less true time
-static int64_t sOldOffsetNs;                       // that before the step
-static LinuxSteps sSteps;                          // as the driver keeps them
+static int64_t sLastStepNs = INT64_MIN;            // as the driver keeps it
 
 static void step_begins(int64_t step_ns) {
     ptp_clock_step_count();
-    sOldOffsetNs = sPhcOffsetNs;
     sPhcOffsetNs += step_ns;
 }
 
 static void step_done(void) {
-    steps_add(&sSteps, sTrueNs, sTrueNs + sOldOffsetNs, sTrueNs + sPhcOffsetNs);
+    sLastStepNs = sTrueNs;
     ptp_clock_step_count();
 }
 
@@ -121,7 +119,7 @@ static int64_t body_time_ns(const RawPtpMessage *pMsg) {
 /// The moments of an exchange, in order: a step comes just before the thing named.
 typedef enum {
     NO_STEP,
-    LONG_BEFORE,    ///< 50 ms before the exchange
+    LONG_BEFORE,    ///< 150 ms before the exchange
     LAUNCH_1,       ///< the first message's launch (the requester's t1)
     KERNEL_STAMP,   ///< the hardware has stamped the received message
     DRIVER_READ,    ///< the kernel has stamped it
@@ -167,7 +165,7 @@ static void receive(RawPtpMessage *pMsg) {
         step_begins(sStepNs);
     }
     pMsg->clockSteps = ptp_clock_steps();
-    if (!steps_none_since(&sSteps, nsI(&pMsg->ts), sTrueNs)) {
+    if (sTrueNs < sLastStepNs + LINUX_STAMP_TO_DRIVER_NS) {
         pMsg->clockSteps = ptp_clock_steps_unknown(pMsg->clockSteps);
     }
     if (sWhen == ACROSS_READ) {
@@ -197,7 +195,7 @@ static void start(When when, int64_t step_ns) {
     sStepNs = step_ns;
     sTrueNs += 10 * 1000000000ll;
     at(LONG_BEFORE, 0);
-    sTrueNs += 50000000;
+    sTrueNs += 150000000;
 }
 
 // ---- the neighbour asks us ----
@@ -309,7 +307,7 @@ static void test_requester(When when, int64_t step_ns) {
           WHEN[when], PD.meanLinkDelay, PD.asCapable, (unsigned)PD.lostTotal);
 }
 
-// the neighbour takes 20 ms, longer than the driver's margin: only the count kept with the request tells
+// the neighbour takes 150 ms, longer than the driver's margin: only the count kept with the request tells
 static void test_requester_step_after_t1(int64_t step_ns) {
     start(NO_STEP, step_ns);
     sTrueNs += 1100000000;
@@ -320,16 +318,16 @@ static void test_requester_step_after_t1(int64_t step_ns) {
     req.ts = phc();
     req.pTxCb(&req);
     step(step_ns);
-    sTrueNs = left + 20000000;
+    sTrueNs = left + 150000000;
     RawPtpMessage resp = peer_msg(PTP_MT_PDelay_Resp, PD.seq, left + LINK_NS);
     receive(&resp);
     PtpHeader h;
     ptp_extract_header(&h, resp.data);
     ptp_gptp_pdelay_rx(&resp, &h);
-    RawPtpMessage fu = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + 20000000 - LINK_NS);
+    RawPtpMessage fu = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + 150000000 - LINK_NS);
     ptp_extract_header(&h, fu.data);
     ptp_gptp_pdelay_rx(&fu, &h);
-    CHECK(PD.delayN == 0, "requester, step %+" PRId64 " ns 20 ms before the answer: not used", step_ns);
+    CHECK(PD.delayN == 0, "requester, step %+" PRId64 " ns 150 ms before the answer: not used", step_ns);
 }
 
 // another thread is in the middle of a step as the first count is read: whether the clock has moved yet is not known, so
@@ -400,14 +398,16 @@ static void take(RawPtpMessage *pMsg) {
     ptp_gptp_pdelay_rx(pMsg, &h);
 }
 
+static int64_t sTurnNs = TURN_NS; // how long the neighbour takes
+
 /// The neighbour's answer to the request that left at `left`, with a Follow_Up or without.
 static void answer(int64_t left, bool followUp) {
-    sTrueNs = left + 2 * LINK_NS + TURN_NS;
+    sTrueNs = left + 2 * LINK_NS + sTurnNs;
     RawPtpMessage m = peer_msg(PTP_MT_PDelay_Resp, PD.seq, left + LINK_NS);
     receive(&m);
     take(&m);
     if (followUp) {
-        m = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + LINK_NS + TURN_NS);
+        m = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + LINK_NS + sTurnNs);
         take(&m);
     }
 }
@@ -483,18 +483,22 @@ static void test_step_as_queued(int64_t step_ns) {
     sStepAtEnqueue = step_ns;
     int64_t left = ask();
     sent(before); // it had left when the step came
+    sTurnNs = 150000000; // longer than the driver's margin: only the count kept with the request tells
     answer(left, true);
+    sTurnNs = TURN_NS;
     CHECK(PD.delayN == 0, "requester, step %+" PRId64 " ns as the request is queued: not used", step_ns);
 }
 
-// the 2011 profile takes no answer that is late: across a step t4 - t1 does not tell, the monotonic clock does
+// the 2011 profile counts a late answer as lost. Across a step the times do not tell how late it was: it is not judged
 static void test_2011(int64_t step_ns) {
     for (int late = 0; late <= 1; late++) {
         start(NO_STEP, 0);
         S.gptp.pdelay2011 = true;
         int64_t left = ask();
         sent(sPhcOffsetNs);
-        step(step_ns);
+        if (step_ns != 0) {
+            step(step_ns);
+        }
         sTrueNs = left + (late ? 600000000 : TURN_NS);
         RawPtpMessage m = peer_msg(PTP_MT_PDelay_Resp, PD.seq, left + LINK_NS);
         receive(&m);
@@ -502,8 +506,10 @@ static void test_2011(int64_t step_ns) {
         m = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + LINK_NS + TURN_NS);
         take(&m);
         ask();
-        CHECK((PD.lostTotal == (unsigned)late) && (PD.delayN == 0), "2011, step %+" PRId64 " ns, the answer %s: %u lost",
-              step_ns, late ? "late" : "in time", (unsigned)PD.lostTotal);
+        unsigned want = (late && (step_ns == 0)) ? 1 : 0;
+        CHECK((PD.lostTotal == want) && ((PD.delayN == 0) == (late || (step_ns != 0))),
+              "2011, step %+" PRId64 " ns, the answer %s: %u lost", step_ns, late ? "late" : "in time",
+              (unsigned)PD.lostTotal);
     }
 }
 
@@ -529,6 +535,7 @@ int main(void) {
         test_step_as_queued(STEPS[i]);
         test_2011(STEPS[i]);
     }
+    test_2011(0);
     test_lost_count(false);
     test_lost_count(true);
     test_no_measurement_yet();

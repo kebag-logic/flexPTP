@@ -599,7 +599,6 @@ typedef struct {
     bool completed;            ///< an exchange has completed since the reset
     uint32_t reqClockSteps;    ///< the clock's steps (clock_steps.h) as the request in flight was made, before its t1
     bool clockStepped;         ///< the clock was, or may have been, stepped between its t1 and t4
-    int64_t respNs;            ///< when its Pdelay_Resp was processed [ptp_monotonic_ns()]
     bool lastGaveRate;         ///< the last one completed gave a rate (two-step, neighbour rate ratio computed)
     bool ingressValid;         ///< ingressTunedNs holds for the Pdelay_Resp of the open exchange
     uint32_t ingressEpoch;     ///< the tuning record ingressTunedNs counts from

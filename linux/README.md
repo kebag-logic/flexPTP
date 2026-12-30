@@ -92,12 +92,12 @@ The core has a count of its own by the same rule (`clock_steps.h`), and uses no 
 It sees every step this daemon makes, at start and by the servo, also one the clock refuses. A step made by another
 program is not seen, as the kernel does not tell of it: nothing else may set this clock, nor a second daemon.
 
-A hardware timestamp is older than the driver's read of it, by a step perhaps. The clock's own time just before and
-just after the step tells which side it is from (`nsd_linux_steps.h`).
+A timestamp is older than the driver's read of it, and a step may lie between. For 100 ms after a step every message
+is taken as stamped before it: a Pdelay_Req gets no Follow_Up, and our own exchange gives no link delay. The 100 ms
+are an assumed bound (`LINUX_STAMP_TO_DRIVER_NS`), not a measured one.
 
-After a step back the clock shows some times twice. A Pdelay_Req or Pdelay_Resp stamped with one of these is taken
-as from before the step, for at most 1 s: no Follow_Up goes out, or our own exchange gives no link delay. This rests
-on an assumed bound: no message waits more than 1 s for the driver.
+The price for a neighbour that asks up to 8 times a second is one lost response at each step, or two if it was
+waiting for an answer as the step came.
 
 The daemon polls the core's snapshot every 20 ms and rewrites the block whenever `PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, 32 times a second).
 

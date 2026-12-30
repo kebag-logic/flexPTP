@@ -5,7 +5,6 @@
 #include "../../task_ptp.h"
 
 #include "nsd_linux.h"
-#include "nsd_linux_steps.h"
 #include "nsd_linux_txts.h"
 
 #include <arpa/inet.h>
@@ -96,7 +95,7 @@ static double vclock_drift_ppb = 0.0;     // free-running frequency error
 static double vclock_tuning_ppb = 0.0;    // the servo's tuning
 
 static pthread_mutex_t step_lock = PTHREAD_MUTEX_INITIALIZER; // one step of the clock at a time
-static LinuxSteps phc_steps;                                  // the PHC's last ones
+static _Atomic int64_t last_step_ns = INT64_MIN;              // when the last one was done [CLOCK_MONOTONIC]
 
 // transception management
 static int notif_q[2] = {-1, -1};    // notification queue
@@ -928,10 +927,9 @@ static void receive_messages(int fd, bool needTs) {
             kernel_ts_to_core(&ts, &sec, &ns);
         }
 
-        // the hardware's timestamp is older than this read, by a step perhaps. The virtual clock's was made just now,
-        // on the time scale of a moment ago, unless a step came meanwhile
-        bool onScale = sw_mode || steps_none_since(&phc_steps, (int64_t)sec * NS_PER_SEC + ns, clock_ns(CLOCK_MONOTONIC));
-        if (!onScale || (ptp_clock_steps() != steps)) {
+        // the timestamp is older than this read: a step just now may have come after it
+        bool stepJustNow = clock_ns(CLOCK_MONOTONIC) < atomic_load(&last_step_ns) + LINUX_STAMP_TO_DRIVER_NS;
+        if (stepJustNow || (ptp_clock_steps() != steps)) {
             steps = ptp_clock_steps_unknown(steps);
         }
 
@@ -1349,6 +1347,12 @@ void linux_nsd_set_step_hook(LinuxStepHook hook) {
 }
 
 static void step_notify(bool done) {
+    if (!done) {
+        pthread_mutex_lock(&step_lock);
+    } else {
+        // the time first: whoever reads the count after the step finds it
+        atomic_store(&last_step_ns, clock_ns(CLOCK_MONOTONIC));
+    }
     ptp_clock_step_count();
 
     LinuxStepHook hook = atomic_load(&step_hook);
@@ -1356,60 +1360,15 @@ static void step_notify(bool done) {
     if (hook != NULL) {
         hook(done);
     }
-}
 
-/**
- * The PHC's time, or INT64_MAX if it cannot be read: a step it bounds then has every timestamp from before it.
- */
-static int64_t phc_ns(void) {
-    struct timespec ts;
-
-    if (clock_gettime(phc_clkid, &ts) < 0) {
-        return INT64_MAX;
+    if (done) {
+        pthread_mutex_unlock(&step_lock);
     }
-
-    return (int64_t)ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
-}
-
-/// A step of the clock in progress: its readings just before it.
-typedef struct {
-    int64_t monoNs;
-    int64_t phcNs;
-} StepBegun;
-
-static StepBegun step_begin(void) {
-    pthread_mutex_lock(&step_lock);
-    step_notify(false);
-
-    StepBegun b = {0, 0};
-    if (!sw_mode) {
-        b.monoNs = clock_ns(CLOCK_MONOTONIC);
-        b.phcNs = phc_ns();
-    }
-
-    return b;
-}
-
-static void step_end(const StepBegun *pB) {
-    if (!sw_mode) {
-        int64_t done = clock_ns(CLOCK_MONOTONIC);
-
-        // the old time ran on until the step, at a rate a little off the monotonic clock's
-        int64_t ran = done - pB->monoNs;
-        ran += ran / 16;
-        int64_t before = (pB->phcNs > INT64_MAX - ran) ? INT64_MAX : pB->phcNs + ran;
-
-        steps_add(&phc_steps, done, before, phc_ns());
-    }
-
-    // counted last: whoever reads the count finds the step
-    step_notify(true);
-    pthread_mutex_unlock(&step_lock);
 }
 
 /* Apply the phase difference measured at Sync ingress to the running PHC. */
 void linux_step_time(int64_t delta_ns) {
-    StepBegun begun = step_begin();
+    step_notify(false);
     if (sw_mode) {
         pthread_mutex_lock(&vclock_lock);
         int64_t rt = clock_ns(CLOCK_REALTIME);
@@ -1443,11 +1402,11 @@ void linux_step_time(int64_t delta_ns) {
             }
         }
     }
-    step_end(&begun);
+    step_notify(true);
 }
 
 void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
-    StepBegun begun = step_begin();
+    step_notify(false);
 
     if (sw_mode) {
         pthread_mutex_lock(&vclock_lock);
@@ -1461,7 +1420,7 @@ void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
         }
     }
 
-    step_end(&begun);
+    step_notify(true);
 }
 
 void linux_get_time(TimestampU *pTime) {

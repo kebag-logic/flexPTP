@@ -240,9 +240,9 @@ static void pdelay_try_complete(void) {
         return;
     }
 
-    // A late response remains an incomplete exchange until its request interval closes.
-    int64_t took = PD.clockStepped ? PD.respNs - PD.sentNs : nsI(&PD.t4) - nsI(&PD.t1);
-    if (pdelay_2011() && took > PD.responseLimit) {
+    // A late response remains an incomplete exchange until its request interval closes. Across a step of our clock
+    // t4 - t1 does not tell how late it was: the response then counts as in time.
+    if (pdelay_2011() && !PD.clockStepped && nsI(&PD.t4) - nsI(&PD.t1) > PD.responseLimit) {
         return;
     }
 
@@ -765,7 +765,6 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
 
         ptp_extract_timestamps(&PD.t2, (void *)pRawMsg->data, 1);
         PD.t4 = pRawMsg->ts;
-        PD.respNs = ptp_monotonic_ns();
         PD.clockStepped |= !ptp_clock_not_stepped(PD.reqClockSteps, pRawMsg->clockSteps);
         PD.cf2 = (int64_t)pHeader->correction_ns;
         PD.haveResp = true;

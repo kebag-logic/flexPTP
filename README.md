@@ -49,7 +49,7 @@ Other profiles retain upstream behavior, but for a peer delay exchange across a 
     which the neighbour counts as one lost response. This is our precaution,
     not a rule of the standard, and holds for peer delay without gPTP too. An
     exchange of ours counts as answered or lost as always, but gives no link
-    delay.
+    delay. How late its answer came is not judged, as its times are not valid.
 
     The port's driver counts the steps (`clock_steps.h`); of the example
     drivers only `nsd_linux.c` does.
