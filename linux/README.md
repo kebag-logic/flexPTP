@@ -51,7 +51,7 @@ On a terminal, the CLI takes flexPTP's commands (`?` lists them) and `exit`.
 
 ## The status block
 
-`/dev/shm/NAME` holds a `FlexptpdShm` (`flexptpd_shm.h`):
+`/dev/shm/NAME` holds a `FlexptpdShm` (`flexptpd_shm.h`). Its mode is 0644 under any umask, so every user can read it:
 
 | Offset | Field | Content |
 |---|---|---|
@@ -146,6 +146,7 @@ and drifting 20 ppm. It checks:
 * the slave's convergence to within 100 us;
 * the status block's `steps`: the slave's lock steps its clock, counted twice, so an even count of at
   least 2; the master's 0;
+* the block's mode, 0644 for a slave started under umask 077;
 * running without an IPv4 address;
 * idle CPU with stdin at end of file;
 * a 2 s drop of the slave's own link, where its sends fail;

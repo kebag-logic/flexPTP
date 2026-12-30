@@ -149,6 +149,13 @@ static bool shm_create(void) {
         return false;
     }
 
+    // the umask narrows the mode given to shm_open(), and the readers run as other users
+    if (fchmod(fd, 0644) < 0) {
+        flexptpd_printf("flexptpd: cannot make /dev/shm%s readable: %s\n", sShmPath, strerror(errno));
+        close(fd);
+        return false;
+    }
+
     if (ftruncate(fd, sizeof(FlexptpdShm)) < 0) {
         flexptpd_printf("flexptpd: cannot size /dev/shm%s: %s\n", sShmPath, strerror(errno));
         close(fd);
