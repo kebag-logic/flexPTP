@@ -109,9 +109,17 @@ void linux_nsd_set_step_hook(LinuxStepHook hook);
  *
  * @param seconds seconds part
  * @param nanoseconds nanoseconds part
+ * @return true if the clock was set, false if the kernel refused
  */
-void linux_set_time(uint32_t seconds, uint32_t nanoseconds);
-void linux_step_time(int64_t delta_ns);
+bool linux_set_time(uint32_t seconds, uint32_t nanoseconds);
+
+/**
+ * Step the PHC by a difference, between two calls of the step hook.
+ *
+ * @param delta_ns the difference in nanoseconds
+ * @return true if the clock was stepped, false if the kernel refused
+ */
+bool linux_step_time(int64_t delta_ns);
 
 /**
  * Adjust the PHC.

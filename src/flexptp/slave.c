@@ -74,7 +74,7 @@ static void ptp_slave_restart_cycles() {
 /**
  * Say a step of our clock, once it is done. No logging channel turns this off: a step is rare, whoever reads the clock
  * hears it, and where it matters the channels are off. The size is what we asked for. T1 and T2 are the times of the
- * Sync that led to it, sent and received: they tell which of the two was wrong.
+ * Sync that led to it, sent and received: beside those of the next line they help to tell which of the two was wrong.
  *
  * A grandmaster that makes us step with every Sync must not fill the log, so the lines are rationed. A pair of steps,
  * there and back, is said whole; after a row of them the number tells how many were not said.
@@ -97,11 +97,27 @@ static void ptp_say_step(int64_t delta_ns, const char *reason) {
     }
     lines--;
 
+    // only the formats of manual/porting.dox: this line comes on every port, and a small printf() has no 64-bit ones
+    uint64_t size = (delta_ns < 0) ? -(uint64_t)delta_ns : (uint64_t)delta_ns;
     const TimestampI *t1 = &S.slave.scd.t[T1], *t2 = &S.slave.scd.t[T2];
-    MSG("Clock step %" PRIu32 ": %+" PRId64 " ns, %s "
-        "(Sync %u: T1 %" PRId64 ".%09" PRId32 ", T2 %" PRId64 ".%09" PRId32 ")\n",
-        steps, delta_ns, reason,
-        (unsigned)S.slave.messaging.sequenceID, t1->sec, t1->nanosec, t2->sec, t2->nanosec);
+    MSG("Clock step %u: %c%u.%09u s, %s (Sync %u: T1 %u.%09u, T2 %u.%09u)\n",
+        (unsigned)steps, (delta_ns < 0) ? '-' : '+', (unsigned)(size / 1000000000u), (unsigned)(size % 1000000000u),
+        reason, (unsigned)S.slave.messaging.sequenceID,
+        (unsigned)t1->sec, (unsigned)t1->nanosec, (unsigned)t2->sec, (unsigned)t2->nanosec);
+}
+
+/**
+ * Set our clock.
+ *
+ * @return false if it was not set. Only a port with PTP_SET_CLOCK_TELLS says so, and any other is taken to have set it
+ */
+static bool ptp_slave_set_clock(int64_t sec, int32_t nanosec) {
+#ifdef PTP_SET_CLOCK_TELLS
+    return PTP_SET_CLOCK((uint32_t)sec, nanosec);
+#else
+    PTP_SET_CLOCK((uint32_t)sec, nanosec);
+    return true;
+#endif
 }
 
 /**
@@ -266,8 +282,9 @@ static void ptp_perform_correction() {
             t_ns -= d_ns;
             TimestampI ti;
             nsToTsI(&ti, t_ns);
-            PTP_SET_CLOCK((uint32_t)ti.sec, ti.nanosec);
-            ptp_say_step(-d_ns, "the coarse correction");
+            if (ptp_slave_set_clock(ti.sec, ti.nanosec)) {
+                ptp_say_step(-d_ns, "the coarse correction");
+            }
 
             // log time compensation
             CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
@@ -377,13 +394,15 @@ static void ptp_commence_e2e_correction() {
             // Sync and Follow_Up describe phase at the ingress timestamp.
             int64_t phase = -nsI(&d) + S.slave.scd.cf[T1] + S.slave.scd.cf[T2]
                 + nsI(&S.network.meanPathDelay) + nsI(&S.hwoptions.offset);
-            PTP_STEP_CLOCK_NS(phase);
-            ptp_say_step(phase, reason);
+            if (PTP_STEP_CLOCK_NS(phase)) {
+                ptp_say_step(phase, reason);
+            }
         } else
 #endif
         {
-            PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
-            ptp_say_step(-nsI(&d), reason);
+            if (ptp_slave_set_clock(S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec)) {
+                ptp_say_step(-nsI(&d), reason);
+            }
         }
 
         // this Sync was timestamped on the old timescale: the cycles restart on the new one

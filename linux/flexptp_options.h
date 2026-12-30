@@ -56,7 +56,8 @@ extern char ptp_if_name[];
     }
 
 #define PTP_SET_CLOCK(s, ns) linux_set_time((s), (ns))
-#define PTP_STEP_CLOCK_NS(delta) linux_step_time(delta)
+#define PTP_SET_CLOCK_TELLS // true if the clock was set
+#define PTP_STEP_CLOCK_NS(delta) linux_step_time(delta) // true if the clock was stepped
 #define PTP_SET_TUNING(tuning_ppb) linux_adjust_clock(tuning_ppb)
 #define PTP_HW_GET_TIME(pt) linux_get_time(pt)
 

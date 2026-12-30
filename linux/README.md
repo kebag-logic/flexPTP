@@ -92,16 +92,20 @@ The core has a count of its own by the same rule (`clock_steps.h`), and uses no 
 It sees every step this daemon makes, at start and by the servo, also one the clock refuses. A step made by another
 program is not seen, as the kernel does not tell of it: nothing else may set this clock, nor a second daemon.
 
-Every step the slave makes is said on one line, also with every `ptp log` channel off:
+Every step of the clock that the slave makes is said on one line, also with every `ptp log` channel off:
 
 ```
-Clock step 3: -1500000000 ns, a time error of 1 s or more (Sync 9: T1 1001.125000000, T2 1002.625000000)
+Clock step 3: -1.500000000 s, a time error of 1 s or more (Sync 9: T1 1001.125000000, T2 1002.625000000)
 ```
 
 * The size is what was asked for, with a + when our clock went forward. The clock may lose some more while it is set.
-  A step the clock refuses is said too, after the driver's own error line.
+  Without gPTP it is set to T1, so it also loses the time since that Sync came in.
+  A step the clock refuses is none: only the driver's own error line tells of it.
 * The reason is `a time error of 1 s or more` (at once, from one Sync) or `the coarse correction` (over 20 ms).
-* T1 is when the grandmaster sent that Sync, T2 when we received it, by our clock before the step.
+* T1 is when the grandmaster sent that Sync, T2 when we received it, by our clock before the step. T2 - T1 also holds
+  the link delay and the correction fields, so it is not exactly the size. A Sync received before a step and handled
+  after it has its T2 on the time scale before that step.
+* The coarse correction steps some Syncs after the one that started it, by the time error of the later one. It can be 0.
 * Ten lines may come at once, then one a minute. The number counts every step, so a gap tells how many were not said.
 
 A timestamp is older than the driver's read of it, and a step may lie between. For 100 ms after a step every message
