@@ -68,6 +68,42 @@ static void ptp_slave_restart_cycles() {
     S.slave.fastCompCntr = 0;
 }
 
+#define PTP_STEP_LINES (10)                                ///< Step lines that may come at once
+#define PTP_STEP_LINE_TICKS FLEXPTP_MS_TO_TICKS(60 * 1000) ///< Then one more each minute
+
+/**
+ * Say a step of our clock, once it is done. No logging channel turns this off: a step is rare, whoever reads the clock
+ * hears it, and where it matters the channels are off. The size is what we asked for. T1 and T2 are the times of the
+ * Sync that led to it, sent and received: they tell which of the two was wrong.
+ *
+ * A grandmaster that makes us step with every Sync must not fill the log, so the lines are rationed. A pair of steps,
+ * there and back, is said whole; after a row of them the number tells how many were not said.
+ *
+ * @param delta_ns the step, positive when our clock went forward
+ * @param reason why it was made
+ */
+static void ptp_say_step(int64_t delta_ns, const char *reason) {
+    static uint32_t steps = 0;
+    static uint32_t lines = PTP_STEP_LINES; // may still be said
+    static uint32_t refilled = 0;           // the tick up to which they were granted
+
+    uint32_t granted = (S.ticks - refilled) / PTP_STEP_LINE_TICKS;
+    refilled += granted * PTP_STEP_LINE_TICKS;
+    lines = MIN(lines + granted, PTP_STEP_LINES);
+
+    steps++;
+    if (lines == 0) {
+        return;
+    }
+    lines--;
+
+    const TimestampI *t1 = &S.slave.scd.t[T1], *t2 = &S.slave.scd.t[T2];
+    MSG("Clock step %" PRIu32 ": %+" PRId64 " ns, %s "
+        "(Sync %u: T1 %" PRId64 ".%09" PRId32 ", T2 %" PRId64 ".%09" PRId32 ")\n",
+        steps, delta_ns, reason,
+        (unsigned)S.slave.messaging.sequenceID, t1->sec, t1->nanosec, t2->sec, t2->nanosec);
+}
+
 /**
  * Perform clock correction based on gathered timestamps.
  */
@@ -231,6 +267,7 @@ static void ptp_perform_correction() {
             TimestampI ti;
             nsToTsI(&ti, t_ns);
             PTP_SET_CLOCK((uint32_t)ti.sec, ti.nanosec);
+            ptp_say_step(-d_ns, "the coarse correction");
 
             // log time compensation
             CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
@@ -334,16 +371,19 @@ static void ptp_commence_e2e_correction() {
     TimestampI d;
     subTime(&d, &S.slave.scd.t[T2], &S.slave.scd.t[T1]);
     if (d.sec != 0) {
+        const char *reason = "a time error of 1 s or more";
 #ifdef PTP_STEP_CLOCK_NS
         if (S.gptp.enabled) {
             // Sync and Follow_Up describe phase at the ingress timestamp.
             int64_t phase = -nsI(&d) + S.slave.scd.cf[T1] + S.slave.scd.cf[T2]
                 + nsI(&S.network.meanPathDelay) + nsI(&S.hwoptions.offset);
             PTP_STEP_CLOCK_NS(phase);
+            ptp_say_step(phase, reason);
         } else
 #endif
         {
             PTP_SET_CLOCK((int32_t)S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
+            ptp_say_step(-nsI(&d), reason);
         }
 
         // this Sync was timestamped on the old timescale: the cycles restart on the new one

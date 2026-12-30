@@ -170,3 +170,16 @@ $(O)/test_driver_steps: test_driver_steps.c $(wildcard $(DRIVER_DIR)/nsd_linux*.
 	@mkdir -p $(O)
 	$(CC) $(PDELAY_FLAGS) -I$(DRIVER_DIR) -Wall -Wextra -ffunction-sections -fdata-sections \
 		-o $@ test_driver_steps.c $(TOP)/src/flexptp/clock_steps.c -Wl,--gc-sections -lm -lpthread
+
+# every step the slave makes is said, with the logging channels off, which unit runs too: slave.c is built into the test
+unit: step-log-units
+
+step-log-units: $(O)/test_step_log
+	$(O)/test_step_log
+
+.PHONY: step-log-units
+
+$(O)/test_step_log: test_step_log.c $(wildcard $(TOP)/src/flexptp/*.[ch])
+	@mkdir -p $(O)
+	$(CC) $(PDELAY_FLAGS) -I$(TOP)/src/flexptp -ffunction-sections -fdata-sections -o $@ \
+		test_step_log.c $(TOP)/src/flexptp/timeutils.c $(TOP)/src/flexptp/format_utils.c -Wl,--gc-sections -lm
