@@ -96,8 +96,8 @@ A timestamp is older than the driver's read of it, and a step may lie between. F
 is taken as stamped before it: a Pdelay_Req gets no Follow_Up, and our own exchange gives no link delay. The 100 ms
 are an assumed bound (`LINUX_STAMP_TO_DRIVER_NS`), not a measured one.
 
-The price for a neighbour that asks up to 8 times a second is one lost response at each step, or two if it was
-waiting for an answer as the step came.
+The price for a neighbour that asks up to 8 times a second is at most one lost response in the 100 ms after a step.
+Beside it come those that were in flight as the step came, and those read while it was being made.
 
 The daemon polls the core's snapshot every 20 ms and rewrites the block whenever `PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, 32 times a second).
 

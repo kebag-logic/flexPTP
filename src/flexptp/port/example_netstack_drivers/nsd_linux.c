@@ -902,6 +902,7 @@ static void receive_messages(int fd, bool needTs) {
         msg.msg_control = ctrl;
         msg.msg_controllen = sizeof(ctrl);
 
+        int64_t readNs = clock_ns(CLOCK_MONOTONIC); // not later than the read, whatever holds this thread up after it
         ssize_t size = recvmsg(fd, &msg, MSG_DONTWAIT);
         if (size < 0) {
             break;
@@ -928,7 +929,7 @@ static void receive_messages(int fd, bool needTs) {
         }
 
         // the timestamp is older than this read: a step just now may have come after it
-        bool stepJustNow = clock_ns(CLOCK_MONOTONIC) < atomic_load(&last_step_ns) + LINUX_STAMP_TO_DRIVER_NS;
+        bool stepJustNow = readNs < atomic_load(&last_step_ns) + LINUX_STAMP_TO_DRIVER_NS;
         if (stepJustNow || (ptp_clock_steps() != steps)) {
             steps = ptp_clock_steps_unknown(steps);
         }

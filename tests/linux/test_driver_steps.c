@@ -35,7 +35,8 @@ static bool sRefuse;                       // the PHC takes no setting
 static void in_between(void);
 static void read_it(void);
 
-static bool sReadInStep; // the message is read as the step's own thread asks for the time
+static bool sReadInStep;  // the message is read as the step's own thread asks for the time
+static int64_t sPauseNs;  // the driver is held up so long after it has fetched the message
 
 static int test_gettime(clockid_t c, struct timespec *t) {
     in_between();
@@ -133,6 +134,7 @@ static ssize_t test_recvmsg(int fd, struct msghdr *pMsg, int flags) {
     cm->cmsg_len = CMSG_LEN(sizeof(tss));
     memcpy(CMSG_DATA(cm), &tss, sizeof(tss));
     pMsg->msg_controllen = CMSG_SPACE(sizeof(tss));
+    sMonoNs += sPauseNs;
     return 54;
 }
 
@@ -322,6 +324,14 @@ static void test_chosen(void) {
     sMonoNs += LINUX_STAMP_TO_DRIVER_NS - 1 * MS;
     read_it();
     check(!taken(), "a long step, stamped just before the clock moves, read 99 ms later: not taken");
+
+    // fetched in time, and the driver is held up before it looks at the message
+    ok = true;
+    for (sPauseNs = 0; sPauseNs <= MS; sPauseNs += 5 * US) {
+        ok &= !step_and_read(-MS, -10 * US, LINUX_STAMP_TO_DRIVER_NS - 5 * US);
+    }
+    sPauseNs = 0;
+    check(ok, "stamped before a step, fetched just within 100 ms, held up by 0 to 1 ms after it: not taken");
 
     // the step is made, and its time is being kept
     sMonoNs += 10 * SEC;
