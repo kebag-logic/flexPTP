@@ -1,3 +1,4 @@
+#include "../../clock_steps.h"
 #include "../../network_stack_driver.h"
 
 #include "../../ptp_defs.h"
@@ -92,6 +93,9 @@ static int64_t vclock_rt_base = 0;        // CLOCK_REALTIME at the last rebase [
 static int64_t vclock_initial_offset = 0; // the offset given at start [ns]
 static double vclock_drift_ppb = 0.0;     // free-running frequency error
 static double vclock_tuning_ppb = 0.0;    // the servo's tuning
+
+static pthread_mutex_t step_lock = PTHREAD_MUTEX_INITIALIZER; // one step of the clock at a time
+static _Atomic int64_t last_step_ns = INT64_MIN;              // when the last one was done [CLOCK_MONOTONIC]
 
 // transception management
 static int notif_q[2] = {-1, -1};    // notification queue
@@ -898,10 +902,13 @@ static void receive_messages(int fd, bool needTs) {
         msg.msg_control = ctrl;
         msg.msg_controllen = sizeof(ctrl);
 
+        int64_t readNs = clock_ns(CLOCK_MONOTONIC); // not later than the read, whatever holds this thread up after it
         ssize_t size = recvmsg(fd, &msg, MSG_DONTWAIT);
         if (size < 0) {
             break;
         }
+
+        uint32_t steps = ptp_clock_steps();
 
         struct timespec ts;
         memset(&ts, 0, sizeof(ts));
@@ -919,6 +926,12 @@ static void receive_messages(int fd, bool needTs) {
         uint32_t ns = 0;
         if (tsFound) {
             kernel_ts_to_core(&ts, &sec, &ns);
+        }
+
+        // the timestamp is older than this read: a step just now may have come after it
+        bool stepJustNow = readNs < atomic_load(&last_step_ns) + LINUX_STAMP_TO_DRIVER_NS;
+        if (stepJustNow || (ptp_clock_steps() != steps)) {
+            steps = ptp_clock_steps_unknown(steps);
         }
 
         /* BMCA uses Announce reception only to measure elapsed time. The
@@ -939,7 +952,7 @@ static void receive_messages(int fd, bool needTs) {
 
         CLILOG(LINUX_NSD_TS_DEBUG, "RX TS: %u.%09u\n", sec, ns);
 
-        ptp_receive_enqueue(buf, (uint32_t)size, sec, ns, TP);
+        ptp_receive_enqueue_steps(buf, (uint32_t)size, sec, ns, TP, steps);
     }
 }
 
@@ -1335,10 +1348,22 @@ void linux_nsd_set_step_hook(LinuxStepHook hook) {
 }
 
 static void step_notify(bool done) {
+    if (!done) {
+        pthread_mutex_lock(&step_lock);
+    } else {
+        // the time first: whoever reads the count after the step finds it
+        atomic_store(&last_step_ns, clock_ns(CLOCK_MONOTONIC));
+    }
+    ptp_clock_step_count();
+
     LinuxStepHook hook = atomic_load(&step_hook);
 
     if (hook != NULL) {
         hook(done);
+    }
+
+    if (done) {
+        pthread_mutex_unlock(&step_lock);
     }
 }
 

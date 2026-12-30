@@ -96,6 +96,15 @@ typedef void (*LinuxStepHook)(bool done);
 void linux_nsd_set_step_hook(LinuxStepHook hook);
 
 /**
+ * The longest time from a message's timestamp to the driver's read of it:
+ * ASSUMED, not measured. A message read within this time after a step of the
+ * clock may have been stamped before the step, and is handed on as such
+ * (ptp_clock_steps_unknown()). One stamped before it and read later than this
+ * is not noticed.
+ */
+#define LINUX_STAMP_TO_DRIVER_NS (100000000LL)
+
+/**
  * Set PHC time: a step of the clock, between two calls of the step hook.
  *
  * @param seconds seconds part

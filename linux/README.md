@@ -88,6 +88,17 @@ done, so the count is odd while one is in progress. A reader that stamps with th
 measures now and then, learns of a step at the sample it happens, with one load, and not at its next
 measurement: milan-mediad sets tu from it (IEEE 1722-2016 4.4.4.7). A flexptpd without it leaves the word 0.
 
+The core has a count of its own by the same rule (`clock_steps.h`), and uses no peer delay exchange across a step.
+It sees every step this daemon makes, at start and by the servo, also one the clock refuses. A step made by another
+program is not seen, as the kernel does not tell of it: nothing else may set this clock, nor a second daemon.
+
+A timestamp is older than the driver's read of it, and a step may lie between. For 100 ms after a step every message
+is taken as stamped before it: a Pdelay_Req gets no Follow_Up, and our own exchange gives no link delay. The 100 ms
+are an assumed bound (`LINUX_STAMP_TO_DRIVER_NS`), not a measured one.
+
+The price for a neighbour whose requests are 100 ms or more apart is at most one lost response in the 100 ms after a
+step. Beside it come those that were in flight as the step came, and those read while it was being made.
+
 The daemon polls the core's snapshot every 20 ms and rewrites the block whenever `PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, 32 times a second).
 
 It removes the block on a clean exit.
@@ -135,7 +146,8 @@ These match IEEE 802.1AS-2020 10.7.2.1 and 11.5.2.1 mean intervals.
 make -C tests/linux check      # both of the below
 make -C tests/linux unit       # the transmit timestamp matcher: out of order, duplicate, late, lost, full;
                                # a negative link delay: -80, -1 and 0 ns kept signed and asCapable;
-                               # below the floor (-150 ns) asCapable cleared, the delay still signed
+                               # below the floor (-150 ns) asCapable cleared, the delay still signed;
+                               # our clock stepped during a peer delay exchange, on either side of it: never used
 make -C tests/linux netns      # two daemons over veth in unshare -rn (no root needed)
 ```
 

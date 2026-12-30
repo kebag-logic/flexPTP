@@ -60,6 +60,21 @@ bool is_flexPTP_operating();
 void ptp_receive_enqueue(const void *pPayload, uint32_t len, uint32_t ts_sec, uint32_t ts_ns, int tp);
 
 /**
+ * Enqueue PTP message, from a driver that knows which time scale its
+ * timestamp is on. ptp_receive_enqueue() takes it to be the present one.
+ *
+ * @param pPayload message payload
+ * @param len message length
+ * @param ts_sec reception timestamp seconds part
+ * @param ts_ns reception timestamp nanoseconds part
+ * @param tp transport protocol (L2/L4)
+ * @param clockSteps ptp_clock_steps() as the timestamp was taken, or ptp_clock_steps_unknown() if a step may have come
+ * since
+ */
+void ptp_receive_enqueue_steps(const void *pPayload, uint32_t len, uint32_t ts_sec, uint32_t ts_ns, int tp,
+                               uint32_t clockSteps);
+
+/**
  * Put a PTP message into the transmit queue.
  * 
  * @param pMsg pointer to raw PTP message. Can be discarded after the function has returned.

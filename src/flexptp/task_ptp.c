@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "clock_steps.h"
 #include "config.h"
 #include "event.h"
 #include "gptp.h"
@@ -636,8 +637,13 @@ static void to_reference_plane(TimestampI *pTs, int32_t latency_ns) {
     addTime(pTs, pTs, &l);
 }
 
-// put ptp message onto processing queue
 void ptp_receive_enqueue(const void *pPayload, uint32_t len, uint32_t ts_sec, uint32_t ts_ns, int tp) {
+    ptp_receive_enqueue_steps(pPayload, len, ts_sec, ts_ns, tp, ptp_clock_steps());
+}
+
+// put ptp message onto processing queue
+void ptp_receive_enqueue_steps(const void *pPayload, uint32_t len, uint32_t ts_sec, uint32_t ts_ns, int tp,
+                               uint32_t clockSteps) {
     // only consider messages received on the matching transport layer
     if ((!sPTP_operating) || (tp != ptp_get_transport_type())) {
         return;
@@ -652,6 +658,7 @@ void ptp_receive_enqueue(const void *pPayload, uint32_t len, uint32_t ts_sec, ui
         pMsgAlloc->size = copyLen;
         pMsgAlloc->ts.sec = ts_sec;
         pMsgAlloc->ts.nanosec = ts_ns;
+        pMsgAlloc->clockSteps = clockSteps;
         pMsgAlloc->tag = RPMT_RANDOM;
         pMsgAlloc->pTxCb = NULL; // not meaningful...
 

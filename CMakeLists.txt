@@ -148,6 +148,8 @@ endif()
 set(FLEXPTP_SRC    
     cli_cmds.c
     cli_cmds.h
+    clock_steps.c
+    clock_steps.h
     clock_utils.c
     clock_utils.h
     common.c

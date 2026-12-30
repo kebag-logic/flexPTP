@@ -189,6 +189,7 @@ typedef enum {
 typedef struct RawPtpMessage_ {
     TimestampI ts; ///< Timestamp
     uint32_t size; ///< Packet size
+    uint32_t clockSteps; ///< the clock's steps (clock_steps.h) a received message's timestamp belongs to; a Pdelay_Resp: its t2
 
     // --- transmit related ---
     uint32_t tag;            ///< unique transmit tag
@@ -596,6 +597,8 @@ typedef struct {
     bool takeoverHaveRatio;    ///< takeoverRatio holds
     double takeoverRatio;      ///< the neighbour's rate over our oscillator's between the last two of them
     bool completed;            ///< an exchange has completed since the reset
+    uint32_t reqClockSteps;    ///< the clock's steps (clock_steps.h) as the request in flight was made, before its t1
+    bool clockStepped;         ///< the clock was, or may have been, stepped between its t1 and t4
     bool lastGaveRate;         ///< the last one completed gave a rate (two-step, neighbour rate ratio computed)
     bool ingressValid;         ///< ingressTunedNs holds for the Pdelay_Resp of the open exchange
     uint32_t ingressEpoch;     ///< the tuning record ingressTunedNs counts from
