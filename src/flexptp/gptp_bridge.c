@@ -208,7 +208,12 @@ void ptp_gptp_bridge_forget(void) {
     sLast.valid = false;
 }
 
-void ptp_gptp_bridge_clock_stepped(void) {
+/**
+ * Give up what spans a step of the clock, on every port.
+ *
+ * @param step how far the clock went [ns], NULL: not known exactly
+ */
+static void bridge_clock_changed(const int64_t *step) {
     uint8_t caller = gPtpPort;
 
     sRelay.pending = false;
@@ -218,12 +223,29 @@ void ptp_gptp_bridge_clock_stepped(void) {
         PtpGptpPdelayState *pd = &S.gptp.pdelay;
 
         pd->inFlight = false;
-        pd->ratePtsN = 0;
-        pd->ratePtsHead = 0;
         S.gptp.bmca.announceRxNs = 0;
+
+        if (step != NULL && !pd->nrrValid) {
+            // t4 is on our clock, t3 on the neighbour's. Only for a port still without a rate: the servo corrects our
+            // rate just before a step, and the pairs from before give the old one.
+            for (uint8_t i = 0; i < PTP_GPTP_NRR_WINDOW + 1; i++) {
+                nsToTsI(&pd->ratePts[i].t4, nsI(&pd->ratePts[i].t4) + *step);
+            }
+        } else {
+            pd->ratePtsN = 0;
+            pd->ratePtsHead = 0;
+        }
     }
 
     gPtpPort = caller;
+}
+
+void ptp_gptp_bridge_clock_stepped(void) {
+    bridge_clock_changed(NULL);
+}
+
+void ptp_gptp_bridge_clock_stepped_by(int64_t ns) {
+    bridge_clock_changed(&ns);
 }
 
 #endif

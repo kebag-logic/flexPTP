@@ -281,9 +281,18 @@ void ptp_gptp_bridge_repeat(void);
 void ptp_gptp_bridge_forget(void);
 
 /**
- * The clock was stepped: give up the exchanges and the rate measurements that span the step, on every port.
+ * The clock was set, or stepped by an amount not known exactly: give up the exchanges and the rate measurements that
+ * span the step, on every port.
  */
 void ptp_gptp_bridge_clock_stepped(void);
+
+/**
+ * The clock was stepped by exactly this much: give up the exchanges under way, on every port. A port still
+ * without its neighbour's rate keeps the exchange it has, so it does not start over; the others measure afresh.
+ *
+ * @param ns the step, positive: forward [ns]
+ */
+void ptp_gptp_bridge_clock_stepped_by(int64_t ns);
 #endif
 
 // ---- gptp_signaling.c: message interval requests ----
