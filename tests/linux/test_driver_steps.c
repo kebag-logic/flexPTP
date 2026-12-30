@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <sys/timex.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "flexptp/clock_steps.h"
 
@@ -58,8 +59,11 @@ static int test_settime(clockid_t c, const struct timespec *t) {
     return 0;
 }
 
+static void in_step(void);
+
 static int test_adjtime(clockid_t c, struct timex *t) {
     (void)c;
+    in_step();
     if (sRefuse) {
         return -1;
     }
@@ -373,6 +377,38 @@ static unsigned most_refused(int64_t every_ns) {
     return most;
 }
 
+// ---- two threads step the clock ----
+
+static bool sTwo;           // the first to be in its step starts the second
+static _Atomic int sInStep; // how many have moved the clock, or are about to
+static int sSeen;           // the same, 50 ms after the second was started
+static pthread_t sSecond;
+
+static void *second_step(void *arg) {
+    linux_step_time(-MS);
+    return arg;
+}
+
+static void in_step(void) {
+    if (sTwo && (atomic_fetch_add(&sInStep, 1) == 0)) {
+        pthread_create(&sSecond, NULL, second_step, NULL);
+        usleep(50000);
+        sSeen = atomic_load(&sInStep);
+    }
+}
+
+static void test_two_setters(void) {
+    uint32_t n = ptp_clock_steps();
+
+    sMonoNs += 10 * SEC;
+    sTwo = true;
+    linux_step_time(MS);
+    pthread_join(sSecond, NULL);
+    sTwo = false;
+    check((sSeen == 1) && (sInStep == 2) && (ptp_clock_steps() == n + 4),
+          "a second thread's step waits for the first's to be done, and both are counted");
+}
+
 // ---- many steps and messages at random ----
 
 static uint32_t rnd(uint32_t n) {
@@ -437,6 +473,7 @@ int main(void) {
     test_every_interleaving("hardware");
     check(most_refused(SEC) == 1, "one request a second: a step refuses one at most");
     check(most_refused(125 * MS) == 1, "8 requests a second: a step refuses one at most");
+    test_two_setters();
     test_random();
 
     linux_nsd_set_sw_mode(0, 0.0);

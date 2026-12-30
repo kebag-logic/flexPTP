@@ -458,10 +458,12 @@ static void test_lost_count(bool stepped) {
 static void test_no_measurement_yet(void) {
     start(NO_STEP, 0);
     one(true, true);
+    CHECK(!S.gptp.tuningRec.valid, "answered, a step in it: the record of our tuning does not start at its t4");
     one(true, true);
     CHECK(!PD.asCapable && !PD.delayValid, "answered twice, a step in each: not asCapable, nothing is measured yet");
     one(false, true);
     CHECK(PD.asCapable && (PD.meanLinkDelay == LINK_NS), "then once without a step: asCapable");
+    CHECK(S.gptp.tuningRec.valid, "and the record starts");
 }
 
 // a clock made in software: t1 is converted to the clock's time as it is reported, here after the answer and a step
