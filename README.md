@@ -20,7 +20,7 @@ Branch `gptp` adds an IEEE 802.1AS-2020 time-aware end station on top of flexPTP
 
 It runs the gPTP of the PocketBeagle 2 USB-to-Milan bridge ([kebag-logic/ti-sitara-am65x-bsp](https://github.com/kebag-logic/ti-sitara-am65x-bsp), issue #19).
 
-Other profiles retain upstream behavior. The 802.1AS layer requires majorSdoId 1, peer-to-peer delay and 802.3, as selected by the `gPTP` preset.
+Other profiles retain upstream behavior, but for a peer delay exchange across a step of the clock (below). The 802.1AS layer requires majorSdoId 1, peer-to-peer delay and 802.3, as selected by the `gPTP` preset.
 
 **The 802.1AS layer** (`src/flexptp/gptp*.c`):
 
@@ -46,10 +46,13 @@ Other profiles retain upstream behavior. The 802.1AS layer requires majorSdoId 1
     below the floor, and the log has one line each time the median crosses it.
   - No exchange across a step of our own clock, as its times are on two time
     scales. A neighbour's Pdelay_Req gets its Pdelay_Resp but no Follow_Up,
-    which the neighbour counts as one lost response. A request of ours is
-    dropped, and not counted lost.
+    which the neighbour counts as one lost response. This is our precaution,
+    not a rule of the standard, and holds for peer delay without gPTP too. An
+    exchange of ours counts as answered or lost as always, but gives no link
+    delay.
 
-    The port's driver counts the steps (`clock_steps.h`); `nsd_linux.c` does.
+    The port's driver counts the steps (`clock_steps.h`); of the example
+    drivers only `nsd_linux.c` does.
 - **The BMCA of a one-port end station** (clause 10): the 802.1AS priority
   vector.
   - As grandmaster, a clock of unknown quality: clockAccuracy 0xFE and

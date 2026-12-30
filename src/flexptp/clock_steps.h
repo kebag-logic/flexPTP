@@ -24,7 +24,8 @@ extern "C" {
 
 /**
  * Count a step of the clock: once as it begins, once when it is done. From
- * any thread. A change of the clock's frequency is no step.
+ * any thread, but one step at a time: two that overlap would make the count
+ * even. A change of the clock's frequency is no step.
  */
 void ptp_clock_step_count(void);
 
@@ -32,6 +33,14 @@ void ptp_clock_step_count(void);
  * The count now. Only good for comparing: it wraps.
  */
 uint32_t ptp_clock_steps(void);
+
+/**
+ * The count to keep with a timestamp a step may have come after: odd, so that
+ * it goes with no other.
+ */
+static inline uint32_t ptp_clock_steps_unknown(uint32_t steps) {
+    return steps | 1u;
+}
 
 /**
  * Whether the clock was left alone between two counts. Never from an odd one:

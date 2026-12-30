@@ -241,7 +241,8 @@ static void pdelay_try_complete(void) {
     }
 
     // A late response remains an incomplete exchange until its request interval closes.
-    if (pdelay_2011() && nsI(&PD.t4) - nsI(&PD.t1) > PD.responseLimit) {
+    int64_t took = PD.clockStepped ? PD.respNs - PD.sentNs : nsI(&PD.t4) - nsI(&PD.t1);
+    if (pdelay_2011() && took > PD.responseLimit) {
         return;
     }
 
@@ -255,6 +256,16 @@ static void pdelay_try_complete(void) {
     }
 
     PD.selfResponder = false;
+
+    // t4 - t1 is off by a step of our clock. The neighbour did answer, so its row of lost responses ends, but nothing
+    // is measured by it
+    if (PD.clockStepped) {
+        PD.lostResponses = 0;
+        CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
+        CLILOG(S.logging.info, "Pdelay_Req #%u: answered, not measured: the clock was stepped since\n", (unsigned)PD.seq);
+        ptp_gptp_pdelay_judge();
+        return;
+    }
 
     // a one-step responder gives no t3 in its own clock: no rate from it
     bool rate = S.gptp.computeNrr && !PD.oneStep;
@@ -318,8 +329,10 @@ static void pdelay_req_sent(const RawPtpMessage *pMsg) {
         return;
     }
 
+    // t1 may have been converted to the clock's time only now, after a step, and t4 before it
     PD.t1 = pMsg->ts;
     PD.haveT1 = true;
+    PD.clockStepped |= !ptp_clock_not_stepped(PD.reqClockSteps, ptp_clock_steps());
 
     pdelay_try_complete();
 }
@@ -354,6 +367,7 @@ static bool pdelay_send_req(void) {
     msg.ttl = FLEXPTP_RANDOM_TAGGED_MESSAGE_TTL_TICKS;
 
     PD.reqClockSteps = ptp_clock_steps();
+    PD.clockStepped = false;
 
     // nothing of the new request has arrived yet
     PD.inFlight = true;
@@ -746,24 +760,19 @@ void ptp_gptp_pdelay_rx(const RawPtpMessage *pRawMsg, const PtpHeader *pHeader) 
             return;
         }
 
-        // our clock was stepped between t1 and t4: t4 - t1 is off by the step. The exchange is abandoned, not counted
-        // lost, as the neighbour did answer.
-        if (!ptp_clock_not_stepped(PD.reqClockSteps, pRawMsg->clockSteps)) {
-            PD.inFlight = false;
-            CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-            CLILOG(S.logging.info, "Pdelay_Req #%u: not used, the clock was stepped since\n", (unsigned)PD.seq);
-            return;
-        }
-
         PD.responder = pHeader->clockIdentity;
         PD.responderPort = pHeader->sourcePortID;
 
         ptp_extract_timestamps(&PD.t2, (void *)pRawMsg->data, 1);
         PD.t4 = pRawMsg->ts;
+        PD.respNs = ptp_monotonic_ns();
+        PD.clockStepped |= !ptp_clock_not_stepped(PD.reqClockSteps, pRawMsg->clockSteps);
         PD.cf2 = (int64_t)pHeader->correction_ns;
         PD.haveResp = true;
         PD.oneStep = !pHeader->flags.PTP_TWO_STEP;
-        ptp_gptp_takeover_response_ingress(&PD.t4);
+        if (!PD.clockStepped) {
+            ptp_gptp_takeover_response_ingress(&PD.t4);
+        }
 
         // a one-step responder: the turnaround is in the correctionField, no Follow_Up comes
         if (PD.oneStep) {

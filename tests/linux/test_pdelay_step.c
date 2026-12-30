@@ -7,8 +7,8 @@
 // takes t3 - t2 as the time we held its request (IEEE 802.1AS-2020 11.2.20, MDPdelayResp). An answer with a step
 // between the two gets no Pdelay_Resp_Follow_Up.
 //
-// As the requester: t1 and t4 are both on our clock. An exchange with a step between the two gives no link delay, and
-// costs the neighbour nothing.
+// As the requester: t1 and t4 are both on our clock. An exchange with a step between the two gives no link delay. It
+// is answered or lost as any other is: by the Pdelay_Resp and its Follow_Up (11.2.19).
 //
 // The hardware stamps a message, then the kernel does, then the driver reads it: a step may fall in between as well.
 
@@ -40,9 +40,17 @@ const TimestampI zeroTs = {0, 0};
 static RawPtpMessage sSent; // the last message handed to the transmit queue
 static unsigned sSentN;
 
+static int64_t sStepAtEnqueue; // the clock steps as a message is queued
+
+static void step(int64_t step_ns);
+
 bool ptp_transmit_enqueue(const RawPtpMessage *pMsg) {
     sSent = *pMsg;
     sSentN++;
+    if (sStepAtEnqueue != 0) {
+        step(sStepAtEnqueue);
+        sStepAtEnqueue = 0;
+    }
     return true;
 }
 
@@ -74,16 +82,18 @@ int flexptpd_printf(const char *fmt, ...) {
 
 // ---- our clock, and the driver ----
 
-static int64_t sPhcOffsetNs;               // what the clock was stepped by
-static int64_t sLastStepNs = INT64_MIN;    // as the driver keeps it
+static int64_t sPhcOffsetNs = 1700000000000000000; // the clock less true time
+static int64_t sOldOffsetNs;                       // that before the step
+static LinuxSteps sSteps;                          // as the driver keeps them
 
 static void step_begins(int64_t step_ns) {
     ptp_clock_step_count();
+    sOldOffsetNs = sPhcOffsetNs;
     sPhcOffsetNs += step_ns;
 }
 
 static void step_done(void) {
-    sLastStepNs = sTrueNs;
+    steps_add(&sSteps, sTrueNs, sTrueNs + sOldOffsetNs, sTrueNs + sPhcOffsetNs);
     ptp_clock_step_count();
 }
 
@@ -152,12 +162,14 @@ static void receive(RawPtpMessage *pMsg) {
     pMsg->ts = phc();
     at(KERNEL_STAMP, 20000);
     sTrueNs += 30000;
-    int64_t kernelNs = sTrueNs;
     at(DRIVER_READ, 50000);
     if (sWhen == ACROSS_READ) {
         step_begins(sStepNs);
     }
-    pMsg->clockSteps = steps_at_receipt(ptp_clock_steps(), sLastStepNs, kernelNs);
+    pMsg->clockSteps = ptp_clock_steps();
+    if (!steps_none_since(&sSteps, nsI(&pMsg->ts), sTrueNs)) {
+        pMsg->clockSteps = ptp_clock_steps_unknown(pMsg->clockSteps);
+    }
     if (sWhen == ACROSS_READ) {
         step_done();
     }
@@ -327,7 +339,7 @@ static void test_requester_during_step(int64_t step_ns) {
     start(NO_STEP, step_ns);
     sTrueNs += 1100000000;
     PD.tmr = UINT16_MAX - 1;
-    ptp_clock_step_count(); // it begins
+    step_begins(0); // and moves the clock a little later
     ptp_gptp_pdelay_tick();
     RawPtpMessage req = sSent;
     int64_t left = sTrueNs;
@@ -355,7 +367,7 @@ static void test_responder_during_step(int64_t step_ns) {
     h.clockIdentity = PEER_ID;
     ptp_construct_binary_header(req.data, &h);
     req.size = PTP_PCKT_SIZE_PDELAY_REQ;
-    ptp_clock_step_count(); // it begins
+    step_begins(0); // and moves the clock a little later
     receive(&req);
     ptp_send_pdelay_resp(&req);
     RawPtpMessage resp = sSent;
@@ -364,6 +376,135 @@ static void test_responder_during_step(int64_t step_ns) {
     resp.pTxCb(&resp);
     step_done();
     CHECK(sSentN == 1, "responder, step %+" PRId64 " ns in progress from the request to the Follow_Up: none sent", step_ns);
+}
+
+// ---- a step in our own exchange, and the count of lost responses ----
+
+/// A request of ours goes out, the one before is judged by it.
+static int64_t ask(void) {
+    sTrueNs += 1100000000;
+    PD.tmr = UINT16_MAX - 1;
+    ptp_gptp_pdelay_tick();
+    return sTrueNs;
+}
+
+static void sent(int64_t t1_offset_ns) {
+    RawPtpMessage req = sSent;
+    req.ts = ts_of(sTrueNs + t1_offset_ns);
+    req.pTxCb(&req);
+}
+
+static void take(RawPtpMessage *pMsg) {
+    PtpHeader h;
+    ptp_extract_header(&h, pMsg->data);
+    ptp_gptp_pdelay_rx(pMsg, &h);
+}
+
+/// The neighbour's answer to the request that left at `left`, with a Follow_Up or without.
+static void answer(int64_t left, bool followUp) {
+    sTrueNs = left + 2 * LINK_NS + TURN_NS;
+    RawPtpMessage m = peer_msg(PTP_MT_PDelay_Resp, PD.seq, left + LINK_NS);
+    receive(&m);
+    take(&m);
+    if (followUp) {
+        m = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + LINK_NS + TURN_NS);
+        take(&m);
+    }
+}
+
+/// One exchange, the clock stepped in it or not.
+static void one(bool stepped, bool followUp) {
+    int64_t left = ask();
+    sent(sPhcOffsetNs);
+    if (stepped) {
+        step(1500000000);
+    }
+    answer(left, followUp);
+}
+
+static void locked(void) {
+    start(NO_STEP, 0);
+    for (int i = 0; i < 3; i++) {
+        one(false, true);
+    }
+}
+
+static void test_lost_count(bool stepped) {
+    const char *with = stepped ? "a step in each" : "no step";
+
+    locked();
+    for (int i = 0; i < 9; i++) {
+        one(stepped, false);
+    }
+    ask();
+    CHECK((PD.lostResponses == 9) && PD.asCapable, "%s: 9 without a Follow_Up: %u lost in a row, asCapable %d", with,
+          (unsigned)PD.lostResponses, PD.asCapable);
+    one(stepped, false);
+    ask();
+    CHECK(!PD.asCapable, "%s: more than 9 without a Follow_Up: %u lost in a row, asCapable %d", with,
+          (unsigned)PD.lostResponses, PD.asCapable);
+
+    locked();
+    for (int i = 0; i < 9; i++) {
+        one(false, false);
+    }
+    one(stepped, true);
+    one(false, false);
+    ask();
+    CHECK((PD.lostResponses == 1) && PD.asCapable, "%s: 9 lost, one answered in full, 1 lost: %u in a row, asCapable %d",
+          with, (unsigned)PD.lostResponses, PD.asCapable);
+}
+
+static void test_no_measurement_yet(void) {
+    start(NO_STEP, 0);
+    one(true, true);
+    one(true, true);
+    CHECK(!PD.asCapable && !PD.delayValid, "answered twice, a step in each: not asCapable, nothing is measured yet");
+    one(false, true);
+    CHECK(PD.asCapable && (PD.meanLinkDelay == LINK_NS), "then once without a step: asCapable");
+}
+
+// a clock made in software: t1 is converted to the clock's time as it is reported, here after the answer and a step
+static void test_late_t1(int64_t step_ns) {
+    start(NO_STEP, 0);
+    int64_t left = ask();
+    RawPtpMessage req = sSent;
+    answer(left, true);
+    step(step_ns);
+    req.ts = ts_of(left + sPhcOffsetNs);
+    req.pTxCb(&req);
+    CHECK((PD.delayN == 0) && !PD.inFlight, "requester, step %+" PRId64 " ns after the answer, before t1 is known: not used",
+          step_ns);
+}
+
+static void test_step_as_queued(int64_t step_ns) {
+    start(NO_STEP, 0);
+    int64_t before = sPhcOffsetNs;
+    sStepAtEnqueue = step_ns;
+    int64_t left = ask();
+    sent(before); // it had left when the step came
+    answer(left, true);
+    CHECK(PD.delayN == 0, "requester, step %+" PRId64 " ns as the request is queued: not used", step_ns);
+}
+
+// the 2011 profile takes no answer that is late: across a step t4 - t1 does not tell, the monotonic clock does
+static void test_2011(int64_t step_ns) {
+    for (int late = 0; late <= 1; late++) {
+        start(NO_STEP, 0);
+        S.gptp.pdelay2011 = true;
+        int64_t left = ask();
+        sent(sPhcOffsetNs);
+        step(step_ns);
+        sTrueNs = left + (late ? 600000000 : TURN_NS);
+        RawPtpMessage m = peer_msg(PTP_MT_PDelay_Resp, PD.seq, left + LINK_NS);
+        receive(&m);
+        take(&m);
+        m = peer_msg(PTP_MT_PDelay_Resp_Follow_Up, PD.seq, left + LINK_NS + TURN_NS);
+        take(&m);
+        ask();
+        CHECK((PD.lostTotal == (unsigned)late) && (PD.delayN == 0), "2011, step %+" PRId64 " ns, the answer %s: %u lost",
+              step_ns, late ? "late" : "in time", (unsigned)PD.lostTotal);
+    }
 }
 
 int main(void) {
@@ -384,7 +525,13 @@ int main(void) {
         test_requester_step_after_t1(STEPS[i]);
         test_requester_during_step(STEPS[i]);
         test_responder_during_step(STEPS[i]);
+        test_late_t1(STEPS[i]);
+        test_step_as_queued(STEPS[i]);
+        test_2011(STEPS[i]);
     }
+    test_lost_count(false);
+    test_lost_count(true);
+    test_no_measurement_yet();
 
     printf("test_pdelay_step: %s (%d failed)\n", failures ? "FAIL" : "PASS", failures);
 

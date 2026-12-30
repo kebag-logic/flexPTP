@@ -89,11 +89,15 @@ measures now and then, learns of a step at the sample it happens, with one load,
 measurement: milan-mediad sets tu from it (IEEE 1722-2016 4.4.4.7). A flexptpd without it leaves the word 0.
 
 The core has a count of its own by the same rule (`clock_steps.h`), and uses no peer delay exchange across a step.
-It sees every step this daemon makes: at start, by the servo, by a command. A step made by another program is not
-seen, as the kernel does not tell of it: nothing else may set this clock.
+It sees every step this daemon makes, at start and by the servo, also one the clock refuses. A step made by another
+program is not seen, as the kernel does not tell of it: nothing else may set this clock, nor a second daemon.
 
-A hardware timestamp is older than the driver's read of it. A message that came up to 10 ms after a step is
-therefore taken as one from before it, and a Pdelay_Req among them is not answered in full.
+A hardware timestamp is older than the driver's read of it, by a step perhaps. The clock's own time just before and
+just after the step tells which side it is from (`nsd_linux_steps.h`).
+
+After a step back the clock shows some times twice. A Pdelay_Req or Pdelay_Resp stamped with one of these is taken
+as from before the step, for at most 1 s: no Follow_Up goes out, or our own exchange gives no link delay. This rests
+on an assumed bound: no message waits more than 1 s for the driver.
 
 The daemon polls the core's snapshot every 20 ms and rewrites the block whenever `PtpGptpStatus.updates` changes (the core refreshes the snapshot on every heartbeat, 32 times a second).
 

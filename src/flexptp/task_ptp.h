@@ -68,8 +68,8 @@ void ptp_receive_enqueue(const void *pPayload, uint32_t len, uint32_t ts_sec, ui
  * @param ts_sec reception timestamp seconds part
  * @param ts_ns reception timestamp nanoseconds part
  * @param tp transport protocol (L2/L4)
- * @param clockSteps ptp_clock_steps() no later than the timestamp was taken, or a count already past if a step may
- * have come since
+ * @param clockSteps ptp_clock_steps() as the timestamp was taken, or ptp_clock_steps_unknown() if a step may have come
+ * since
  */
 void ptp_receive_enqueue_steps(const void *pPayload, uint32_t len, uint32_t ts_sec, uint32_t ts_ns, int tp,
                                uint32_t clockSteps);

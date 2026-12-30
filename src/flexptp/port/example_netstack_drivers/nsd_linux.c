@@ -95,7 +95,8 @@ static int64_t vclock_initial_offset = 0; // the offset given at start [ns]
 static double vclock_drift_ppb = 0.0;     // free-running frequency error
 static double vclock_tuning_ppb = 0.0;    // the servo's tuning
 
-static _Atomic int64_t last_step_ns = INT64_MIN; // when the last step of the clock was done [CLOCK_MONOTONIC]
+static pthread_mutex_t step_lock = PTHREAD_MUTEX_INITIALIZER; // one step of the clock at a time
+static LinuxSteps phc_steps;                                  // the PHC's last ones
 
 // transception management
 static int notif_q[2] = {-1, -1};    // notification queue
@@ -884,25 +885,6 @@ static void drain_error_queue(int fd) {
 }
 
 /**
- * When the kernel stamped a message, on CLOCK_MONOTONIC: now, less its age by the software receive timestamp.
- * CLOCK_REALTIME may be set meanwhile, and an age that cannot be is taken as STEPS_OLDEST_NS.
- */
-static int64_t kernel_receipt_ns(struct msghdr *pMsg) {
-    int64_t now = clock_ns(CLOCK_MONOTONIC);
-    int64_t swRt;
-
-    if (find_sw_timestamp(pMsg, &swRt)) {
-        int64_t age = clock_ns(CLOCK_REALTIME) - swRt;
-
-        if ((age >= 0) && (age <= STEPS_OLDEST_NS)) {
-            return now - age;
-        }
-    }
-
-    return now - STEPS_OLDEST_NS;
-}
-
-/**
  * Hand every received message on a socket to the core.
  *
  * @param fd socket
@@ -926,12 +908,7 @@ static void receive_messages(int fd, bool needTs) {
             break;
         }
 
-        // read before the timestamp is converted. The hardware's is older; the virtual clock's is made below, on the
-        // time scale of that moment
         uint32_t steps = ptp_clock_steps();
-        if (!sw_mode) {
-            steps = steps_at_receipt(steps, atomic_load(&last_step_ns), kernel_receipt_ns(&msg));
-        }
 
         struct timespec ts;
         memset(&ts, 0, sizeof(ts));
@@ -949,6 +926,13 @@ static void receive_messages(int fd, bool needTs) {
         uint32_t ns = 0;
         if (tsFound) {
             kernel_ts_to_core(&ts, &sec, &ns);
+        }
+
+        // the hardware's timestamp is older than this read, by a step perhaps. The virtual clock's was made just now,
+        // on the time scale of a moment ago, unless a step came meanwhile
+        bool onScale = sw_mode || steps_none_since(&phc_steps, (int64_t)sec * NS_PER_SEC + ns, clock_ns(CLOCK_MONOTONIC));
+        if (!onScale || (ptp_clock_steps() != steps)) {
+            steps = ptp_clock_steps_unknown(steps);
         }
 
         /* BMCA uses Announce reception only to measure elapsed time. The
@@ -1365,10 +1349,6 @@ void linux_nsd_set_step_hook(LinuxStepHook hook) {
 }
 
 static void step_notify(bool done) {
-    // the time first: whoever reads the count after the step finds it
-    if (done) {
-        atomic_store(&last_step_ns, clock_ns(CLOCK_MONOTONIC));
-    }
     ptp_clock_step_count();
 
     LinuxStepHook hook = atomic_load(&step_hook);
@@ -1378,9 +1358,58 @@ static void step_notify(bool done) {
     }
 }
 
+/**
+ * The PHC's time, or INT64_MAX if it cannot be read: a step it bounds then has every timestamp from before it.
+ */
+static int64_t phc_ns(void) {
+    struct timespec ts;
+
+    if (clock_gettime(phc_clkid, &ts) < 0) {
+        return INT64_MAX;
+    }
+
+    return (int64_t)ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
+}
+
+/// A step of the clock in progress: its readings just before it.
+typedef struct {
+    int64_t monoNs;
+    int64_t phcNs;
+} StepBegun;
+
+static StepBegun step_begin(void) {
+    pthread_mutex_lock(&step_lock);
+    step_notify(false);
+
+    StepBegun b = {0, 0};
+    if (!sw_mode) {
+        b.monoNs = clock_ns(CLOCK_MONOTONIC);
+        b.phcNs = phc_ns();
+    }
+
+    return b;
+}
+
+static void step_end(const StepBegun *pB) {
+    if (!sw_mode) {
+        int64_t done = clock_ns(CLOCK_MONOTONIC);
+
+        // the old time ran on until the step, at a rate a little off the monotonic clock's
+        int64_t ran = done - pB->monoNs;
+        ran += ran / 16;
+        int64_t before = (pB->phcNs > INT64_MAX - ran) ? INT64_MAX : pB->phcNs + ran;
+
+        steps_add(&phc_steps, done, before, phc_ns());
+    }
+
+    // counted last: whoever reads the count finds the step
+    step_notify(true);
+    pthread_mutex_unlock(&step_lock);
+}
+
 /* Apply the phase difference measured at Sync ingress to the running PHC. */
 void linux_step_time(int64_t delta_ns) {
-    step_notify(false);
+    StepBegun begun = step_begin();
     if (sw_mode) {
         pthread_mutex_lock(&vclock_lock);
         int64_t rt = clock_ns(CLOCK_REALTIME);
@@ -1414,11 +1443,11 @@ void linux_step_time(int64_t delta_ns) {
             }
         }
     }
-    step_notify(true);
+    step_end(&begun);
 }
 
 void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
-    step_notify(false);
+    StepBegun begun = step_begin();
 
     if (sw_mode) {
         pthread_mutex_lock(&vclock_lock);
@@ -1432,7 +1461,7 @@ void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
         }
     }
 
-    step_notify(true);
+    step_end(&begun);
 }
 
 void linux_get_time(TimestampU *pTime) {
