@@ -65,8 +65,8 @@ void linux_get_time(TimestampU *t) {
     t->nanosec = n % 1000000000;
 }
 
-void linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; }
-void linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; }
+bool linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; return true; }
+bool linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; return true; }
 void linux_adjust_clock(double ppb) { applied = ppb; }
 
 float kalman_filter_run(int32_t d, PtpServoAuxInput *a) {

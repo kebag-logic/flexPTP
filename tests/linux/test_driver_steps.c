@@ -457,14 +457,15 @@ int main(void) {
     phc_clkid = PHC_ID;
 
     uint32_t n = ptp_clock_steps();
-    linux_step_time(1000);
-    check(ptp_clock_steps() == n + 2, "linux_step_time() counts its step");
-    linux_set_time(1700001000, 0);
-    check(ptp_clock_steps() == n + 4, "linux_set_time() counts its step");
+    bool stepped = linux_step_time(1000);
+    check(stepped && (ptp_clock_steps() == n + 2), "linux_step_time() counts its step");
+    bool set = linux_set_time(1700001000, 0);
+    check(set && (ptp_clock_steps() == n + 4), "linux_set_time() counts its step");
     sRefuse = true;
-    linux_step_time(1000);
-    linux_set_time(1, 0);
+    stepped = linux_step_time(1000);
+    set = linux_set_time(1, 0);
     sRefuse = false;
+    check(!stepped && !set, "both tell when the PHC refuses");
     check(ptp_clock_steps() == n + 8, "a step the PHC refuses is counted too, and the count is even at rest");
     linux_adjust_clock(100.0);
     check(ptp_clock_steps() == n + 8, "a change of the frequency is no step");

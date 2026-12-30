@@ -1368,7 +1368,8 @@ static void step_notify(bool done) {
 }
 
 /* Apply the phase difference measured at Sync ingress to the running PHC. */
-void linux_step_time(int64_t delta_ns) {
+bool linux_step_time(int64_t delta_ns) {
+    bool done = true;
     step_notify(false);
     if (sw_mode) {
         pthread_mutex_lock(&vclock_lock);
@@ -1396,17 +1397,22 @@ void linux_step_time(int64_t delta_ns) {
                     ++ts.tv_sec;
                     ts.tv_nsec -= NS_PER_SEC;
                 }
-                if (clock_settime(phc_clkid, &ts) < 0)
+                if (clock_settime(phc_clkid, &ts) < 0) {
                     MSG("Failed to step the PHC!\n");
+                    done = false;
+                }
             } else {
                 MSG("Failed to read the PHC for a phase step!\n");
+                done = false;
             }
         }
     }
     step_notify(true);
+    return done;
 }
 
-void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
+bool linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
+    bool done = true;
     step_notify(false);
 
     if (sw_mode) {
@@ -1418,10 +1424,12 @@ void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
         struct timespec ts = {.tv_sec = seconds, .tv_nsec = nanoseconds};
         if (clock_settime(phc_clkid, &ts) < 0) {
             MSG("Failed to set the PHC time!\n");
+            done = false;
         }
     }
 
     step_notify(true);
+    return done;
 }
 
 void linux_get_time(TimestampU *pTime) {

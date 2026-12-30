@@ -103,6 +103,8 @@ The peer delay code uses no exchange that spans a step of the clock, if the port
 
 nsd_linux.c does both. The other example drivers do neither. Two ports on one clock need one count for both.
 
+Each step of the clock that the slave makes is printed with `MSG()`. If setting the clock can fail, let `PTP_SET_CLOCK()` give `true` when the clock was set and `false` when it was not, and define `PTP_SET_CLOCK_TELLS`. A failed one is then not printed as a step. Without that macro every call is taken to have set the clock. `PTP_STEP_CLOCK_NS(delta)`, which is optional and steps the clock by a difference, must always give one of the two.
+
 Inherently, the fetching and exchanging of the ingress and egress timestamps with the flexPTP core fall also in the scope of the NSD module.
 
 <sup>1</sup> _This function signature has changed._
